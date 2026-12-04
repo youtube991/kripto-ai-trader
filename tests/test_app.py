@@ -79,5 +79,48 @@ class AppSmokeTests(unittest.TestCase):
         self.assertGreaterEqual(trader.tr_api_backoff_until - __import__("time").monotonic(), 74)
 
 
+    def test_wilder_rsi_handles_rising_and_flat_markets(self):
+        rising = trader.indicators([[i, 100+i, 101+i, 99+i, 100+i, 10] for i in range(70)])
+        flat = trader.indicators([[i, 100, 101, 99, 100, 10] for i in range(70)])
+        self.assertAlmostEqual(rising["rsi"], 100.0, places=5)
+        self.assertAlmostEqual(flat["rsi"], 50.0, places=5)
+
+    def test_global_and_tr_paper_ledgers_are_separate(self):
+        for exchange_name, quote in (("global","USDT"),("tr","TRY")):
+            trader.set_setting(trader.balance_key(exchange_name, quote), "1000")
+        signal_global = {"symbol":"BTCUSDT","price":100,"score":85,"crash":False,
+                         "indicators":{"atr_pct":1.0}}
+        signal_tr = {"symbol":"BTCTRY","raw_symbol":"BTCTRY","price":100,"score":85,"crash":False,
+                     "quote_asset":"TRY","indicators":{"atr_pct":1.0}}
+        self.assertTrue(trader.open_paper_trade(signal_global, "global"))
+        self.assertTrue(trader.open_paper_trade(signal_tr, "tr"))
+        self.assertEqual(len(trader.open_positions("global","USDT")), 1)
+        self.assertEqual(len(trader.open_positions("tr","TRY")), 1)
+        global_cash = trader.current_balance("global","USDT")
+        tr_cash = trader.current_balance("tr","TRY")
+        self.assertLess(global_cash, 1000)
+        self.assertLess(tr_cash, 1000)
+        self.assertTrue(trader.close_trade(trader.open_positions("global","USDT")[0], 105, "test"))
+        self.assertGreater(trader.current_balance("global","USDT"), global_cash)
+        self.assertEqual(trader.current_balance("tr","TRY"), tr_cash)
+        with trader.db() as con:
+            con.execute("DELETE FROM trades WHERE symbol IN (?,?)", ("BTCUSDT","BTCTRY"))
+        trader.set_setting(trader.balance_key("global","USDT"), "1000")
+        trader.set_setting(trader.balance_key("tr","TRY"), "1000")
+
+    def test_stale_global_prices_are_rejected_for_position_management(self):
+        original_ts = trader.price_cache.get("ticker_ts", 0)
+        original_prices = trader.price_cache.get("ticker_prices", {})
+        try:
+            trader.price_cache["ticker_ts"] = __import__("time").monotonic() - 90
+            trader.price_cache["ticker_prices"] = {"BTCUSDT": 100.0}
+            with patch.object(trader, "get_all_spot_prices", return_value={"BTCUSDT": 100.0}):
+                with self.assertRaises(RuntimeError):
+                    trader.current_price("BTCUSDT", "global")
+        finally:
+            trader.price_cache["ticker_ts"] = original_ts
+            trader.price_cache["ticker_prices"] = original_prices
+
+
 if __name__ == "__main__":
     unittest.main()

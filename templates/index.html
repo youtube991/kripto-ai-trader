@@ -14,13 +14,14 @@
 <small class="muted">Bu panel yalnızca hesap bilgilerini okur. Gerçek emir gönderimi her iki borsa için de kapalıdır. Global ve TR piyasa verileri ayrı kaynaklardan alınır; fiyatlar birbirine karıştırılmaz.</small></section>
 <section class="card" id="trade-exchange-panel"><h3>🎯 İşlem borsası tercihi</h3><form method="post" action="/control"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><input type="hidden" name="action" value="exchange"><label for="trade-exchange">Botun hedef işlem borsası</label><select id="trade-exchange" name="trade_exchange" style="display:block;padding:10px;margin:8px 0;background:#26364e;color:#fff;border:1px solid #52647d;border-radius:8px" onchange="this.form.submit()"><option value="global" {{'selected' if trade_exchange=='global' else ''}}>Binance Global</option><option value="tr" {{'selected' if trade_exchange=='tr' else ''}}>Binance TR</option></select><p class="muted">Tercih kaydedilir. Gerçek emirler kapalıdır. Global seçiliyken mevcut sanal işlem motoru çalışır; TR seçiliyken yanlış borsada işlem açılmaması için otomatik sanal emirler bekletilir. TR sanal pozisyon motoru ayrıca doğrulanacaktır.</p></form></section>
 {% with messages=get_flashed_messages() %}{% for m in messages %}<div class="flash">{{m}}</div>{% endfor %}{% endwith %}
-<div class="grid"><section class="card"><small>Sanal bakiye</small><div class="metric">${{'%.2f'|format(balance)}}</div></section><section class="card"><small>Kapanan işlem</small><div class="metric">{{stats.total or 0}}</div></section><section class="card"><small>Gerçekleşen K/Z</small><div class="metric">${{'%.2f'|format(stats.pnl or 0)}}</div></section><section class="card"><small>Açık pozisyon</small><div class="metric">{{positions|length}}</div></section></div>
+<div class="grid"><section class="card"><small>Sanal bakiye · {{portfolio_exchange|upper}} / {{portfolio_quote}}</small><div class="metric">{{'%.2f'|format(balance)}} {{portfolio_quote}}</div></section><section class="card"><small>Kapanan işlem</small><div class="metric">{{stats.total or 0}}</div></section><section class="card"><small>Gerçekleşen K/Z</small><div class="metric">${{'%.2f'|format(stats.pnl or 0)}}</div></section><section class="card"><small>Açık pozisyon</small><div class="metric">{{positions|length}}</div></section></div>
+<section class="card"><h3>Bağımsız sanal portföyler</h3><p class="muted">Her borsanın ve para biriminin nakit bakiyesi ayrı tutulur.</p><div class="grid" id="portfolio-summary"><div class="metric">Yükleniyor…</div></div></section>
 <section class="card"><h3>Bot kontrolü</h3><form method="post" action="/control"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><button name="action" value="start">Başlat</button><button class="stop" name="action" value="stop">Durdur</button></form><form method="post" action="/scan"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><button>Şimdi tara</button></form><p class="muted">Durum: {{state.market_status}} · Son tarama: {{state.last_scan or 'Henüz yok'}}</p>{% if state.scan_error %}<p class="bad">{{state.scan_error}}</p>{% endif %}<p class="muted">Gerçek işlem seçeneği sunucu tarafında kapalı tutulur.</p></section>
 <section class="card"><h3>Coin tarayıcı</h3><p class="muted" id="live-price-status">Canlı fiyat bağlantısı hazırlanıyor…</p><div class="scroll"><table><tr><th>Coin</th><th>Güncel fiyat (USDT)</th><th>Skor</th><th>RSI</th><th>Trend</th><th>Analiz</th></tr>{% for s in state.signals %}<tr><td>{{s.symbol}}</td><td data-live-symbol="{{s.symbol}}">{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td>{{s.rsi}}</td><td>{{s.trend}}</td><td>{{' · '.join(s.reasons[:2])}}</td></tr>{% else %}<tr><td colspan="6">İlk piyasa taraması bekleniyor.</td></tr>{% endfor %}</table></div></section>
 <section class="card"><h3>🇹🇷 Binance TR coin tarayıcı</h3><p class="muted" id="tr-market-status">Binance TR canlı piyasa akışı hazırlanıyor… · Son tarama: <span id="tr-scan-time">{{state.tr_last_scan or 'Henüz yok'}}</span></p>{% if state.tr_scan_error %}<p class="bad">Binance TR taraması geçici olarak alınamadı: {{state.tr_scan_error}}</p>{% endif %}<div class="scroll"><table><tr><th>Parite</th><th>Canlı fiyat (parite para birimi)</th><th>Skor</th><th>RSI</th><th>Trend</th><th>Analiz</th></tr><tbody id="tr-market-body">{% for s in state.tr_signals %}<tr><td>{{s.pair}}</td><td data-tr-live-symbol="{{s.raw_symbol}}" data-tr-quote="{{s.quote_asset}}">{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td>{{s.rsi}}</td><td>{{s.trend}}</td><td>{{' · '.join(s.reasons[:2])}}</td></tr>{% else %}<tr><td colspan="6">Binance TR ilk piyasa taraması bekleniyor.</td></tr>{% endfor %}</tbody></table></div></section>
 <section class="card"><h3>⚡ Hızlı fırsat radarı</h3><p class="muted">1 dakikalık mumlar · yaklaşık 90 saniyede bir tarama · Bu bölüm tek başına otomatik alım sinyali oluşturmaz. Son tarama: <span id="fast-scan-time">{{state.last_fast_scan or 'Henüz yok'}}</span></p><p id="fast-scan-status" class="muted">{% if state.fast_scan_error %}⚠ Son tarama verisi alınamadı; önceki sonuçlar korunuyor.{% else %}Tarama verisi bekleniyor.{% endif %}</p><div class="scroll"><table><tr><th>Coin</th><th>Fiyat (USDT)</th><th>Skor</th><th>5 dk değişim</th><th>Hacim oranı</th><th>RSI</th><th>İpuçları</th></tr><tbody id="fast-radar-body">{% for s in state.fast_signals %}<tr><td>{{s.symbol}}</td><td>{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td class="{{'good' if s.change_5m > 0 else 'bad'}}">{{s.change_5m}}%</td><td>{{s.volume_ratio}}x</td><td>{{s.rsi}}</td><td>{{' · '.join(s.reasons[:2])}}</td></tr>{% else %}<tr><td colspan="7">Hızlı tarama sonuçları bekleniyor.</td></tr>{% endfor %}</tbody></table></div>{% if state.fast_scan_error %}<p class="bad">Hızlı tarama verisi geçici olarak alınamadı.</p>{% endif %}</section>
-<section class="card"><h3>Açık pozisyonlar <small id="position-count"></small></h3><p class="muted">Anlık kâr/zarar tahmini; işlem ücretleri dâhil. İz süren stop, +1R seviyesinden sonra devreye girer. <span id="position-feed-status">Fiyat akışı kontrol ediliyor…</span></p><div class="scroll"><table><thead><tr><th>Coin</th><th>Giriş</th><th>Anlık</th><th>Miktar</th><th>Açık K/Z</th><th>Koruma stopu</th><th>Hedef</th><th>En yüksek</th><th>Mod</th></tr></thead><tbody id="positions-body">{% for t in positions %}<tr><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.5f'|format(t.amount)}}</td><td>—</td><td>{{'%.6f'|format(t.trailing_stop or t.stop)}}</td><td>{{'%.6f'|format(t.target)}}</td><td>{{'%.6f'|format(t.high_water or t.entry)}}</td><td>{{t.mode}}</td></tr>{% else %}<tr><td colspan="9">Açık pozisyon yok.</td></tr>{% endfor %}</tbody></table></div></section>
-<section class="card"><h3>İşlem geçmişi</h3><div class="scroll"><table><tr><th>Tarih</th><th>Coin</th><th>Giriş</th><th>Çıkış</th><th>K/Z</th><th>Durum</th><th>Neden</th></tr>{% for t in trades %}<tr><td>{{t.opened_at[:16]}}</td><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.exit) if t.exit else '-'}}</td><td>{{'%.3f'|format(t.pnl)}}</td><td>{{t.status}}</td><td>{{t.reason or '-'}}</td></tr>{% else %}<tr><td colspan="7">Henüz işlem yok.</td></tr>{% endfor %}</table></div></section>
+<section class="card"><h3>Açık pozisyonlar <small id="position-count"></small></h3><p class="muted">Anlık kâr/zarar tahmini; işlem ücretleri dâhil. İz süren stop, +1R seviyesinden sonra devreye girer. <span id="position-feed-status">Fiyat akışı kontrol ediliyor…</span></p><div class="scroll"><table><thead><tr><th>Borsa / Parite</th><th>Giriş</th><th>Anlık</th><th>Miktar</th><th>Açık K/Z</th><th>Koruma stopu</th><th>Hedef</th><th>En yüksek</th><th>Mod</th></tr></thead><tbody id="positions-body">{% for t in positions %}<tr><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.5f'|format(t.amount)}}</td><td>—</td><td>{{'%.6f'|format(t.trailing_stop or t.stop)}}</td><td>{{'%.6f'|format(t.target)}}</td><td>{{'%.6f'|format(t.high_water or t.entry)}}</td><td>{{t.mode}}</td></tr>{% else %}<tr><td colspan="9">Açık pozisyon yok.</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="card"><h3>İşlem geçmişi</h3><div class="scroll"><table><tr><th>Tarih</th><th>Borsa / Parite</th><th>Coin</th><th>Giriş</th><th>Çıkış</th><th>K/Z</th><th>Durum</th><th>Neden</th></tr>{% for t in trades %}<tr><td>{{t.opened_at[:16]}}</td><td>{{(t.exchange or 'global')|upper}} / {{t.quote_asset or 'USDT'}}</td><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.exit) if t.exit else '-'}}</td><td>{{'%.3f'|format(t.pnl)}}</td><td>{{t.status}}</td><td>{{t.reason or '-'}}</td></tr>{% else %}<tr><td colspan="8">Henüz işlem yok.</td></tr>{% endfor %}</table></div></section>
 <p class="muted">Bilgilendirme: Sinyaller kural tabanlıdır, yatırım tavsiyesi veya kâr garantisi değildir. Canlı emirler bu dağıtımda kapalıdır. Ücretsiz sunucuda yerel SQLite verileri yeniden başlatmalarda kaybolabilir.</p><p><a href="/api/status" style="color:#6ba8ff">API durum verisi</a> · <a href="/api/trades" style="color:#6ba8ff">İşlem verisi</a></p><script>
 (function(){
   const status = document.getElementById("live-price-status");
@@ -189,8 +190,8 @@
         const row=document.createElement("tr");
         const fmt=(v)=>Number(v).toLocaleString("en-US",{maximumFractionDigits:8});
         const pnl=Number(p.unrealized_pnl||0);
-        const values=[p.symbol,fmt(p.entry),fmt(p.current_price),fmt(p.amount),
-          (pnl>=0?"+":"")+fmt(pnl)+" USDT",fmt(p.effective_stop),fmt(p.target),fmt(p.high_water||p.entry),p.mode];
+        const values=[(p.exchange||"global").toUpperCase()+" · "+p.symbol,fmt(p.entry),fmt(p.current_price),fmt(p.amount),
+          (pnl>=0?"+":"")+fmt(pnl)+" "+(p.quote_asset||"USDT"),fmt(p.effective_stop),fmt(p.target),fmt(p.high_water||p.entry),p.mode];
         values.forEach((v,i)=>{
           const cell=document.createElement("td"); cell.textContent=v;
           if(i===4) cell.className=pnl>=0?"good":"bad";
@@ -296,4 +297,29 @@
     } finally { button.disabled=false; button.textContent="Seçili borsanın bağlantısını test et"; }
   });
 })();
-</script><script>if ("serviceWorker" in navigator) { window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {})); }</script></main></body></html>
+</script><script>if ("serviceWorker" in navigator) { window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {})); }</script></main><script>
+(async function(){
+  const root=document.getElementById("portfolio-summary");
+  if(!root)return;
+  async function refresh(){
+    try{
+      const response=await fetch("/api/portfolios",{cache:"no-store"});
+      if(!response.ok)return;
+      const portfolios=await response.json();
+      root.replaceChildren();
+      portfolios.forEach(p=>{
+        const card=document.createElement("div");card.className="card";
+        const label=document.createElement("small");
+        label.textContent=p.exchange.toUpperCase()+" / "+p.quote_asset;
+        const value=document.createElement("div");value.className="metric";
+        value.textContent=Number(p.balance).toLocaleString("tr-TR",{maximumFractionDigits:2})+" "+p.quote_asset;
+        const positions=document.createElement("small");
+        positions.textContent=p.open_positions+" açık pozisyon";
+        card.append(label,value,positions);root.appendChild(card);
+      });
+    }catch(e){}
+  }
+  refresh();setInterval(refresh,15000);
+})();
+</script>
+</body></html>
