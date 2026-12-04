@@ -13,7 +13,7 @@ APP_SECRET = os.getenv("APP_SECRET") or secrets.token_urlsafe(48)
 DB_PATH = os.getenv("DB_PATH", "trader.db")
 DATABASE_URL = os.getenv("DATABASE_URL", "").replace("postgres://", "postgresql://", 1)
 SCAN_INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "300")))
-FAST_SCAN_INTERVAL = max(15, int(os.getenv("FAST_SCAN_INTERVAL_SECONDS", "30")))
+FAST_SCAN_INTERVAL = max(60, int(os.getenv("FAST_SCAN_INTERVAL_SECONDS", "90")))
 POSITION_CHECK_INTERVAL = max(15, int(os.getenv("POSITION_CHECK_INTERVAL_SECONDS", "15")))
 MAX_POSITIONS = min(10, max(1, int(os.getenv("MAX_POSITIONS", "3"))))
 RISK_PER_TRADE = min(0.02, max(0.0025, float(os.getenv("RISK_PER_TRADE", "0.01"))))
@@ -74,6 +74,8 @@ position_price_lock = threading.RLock()
 public_api_lock = threading.RLock()
 public_api_last_call = 0.0
 public_api_backoff_until = 0.0
+ticker_24h_cache = {"ts": 0.0, "data": []}
+ticker_24h_cache_lock = threading.RLock()
 position_candle_check = {}
 
 class PostgresCompat:
@@ -168,6 +170,19 @@ def set_setting(key, value):
 def now():
     return datetime.now(timezone.utc).isoformat()
 
+def get_24h_tickers():
+    """Share the relatively expensive 24h ticker snapshot between both scanners."""
+    current = time.monotonic()
+    with ticker_24h_cache_lock:
+        if ticker_24h_cache["data"] and current - ticker_24h_cache["ts"] < 120:
+            return ticker_24h_cache["data"]
+    data = public_get("/api/v3/ticker/24hr")
+    with ticker_24h_cache_lock:
+        ticker_24h_cache["data"] = data
+        ticker_24h_cache["ts"] = time.monotonic()
+    return data
+
+
 def public_get(path, params=None):
     global public_api_last_call, public_api_backoff_until
     with public_api_lock:
@@ -249,7 +264,7 @@ def score_market(symbol, k15, k5=None):
 
 def scan_market():
     try:
-        tickers = public_get("/api/v3/ticker/24hr")
+        tickers = get_24h_tickers()
         eligible = [t for t in tickers if t["symbol"].endswith("USDT")
                     and not any(q in t["symbol"] for q in ("UPUSDT","DOWNUSDT","BULLUSDT","BEARUSDT"))
                     and float(t.get("quoteVolume",0)) > 2_000_000]
@@ -290,7 +305,7 @@ def fast_scan_market():
                     and float(t.get("quoteVolume", 0)) > 2_000_000]
         eligible.sort(key=lambda t: float(t.get("quoteVolume", 0)), reverse=True)
         results = []
-        for ticker in eligible[:12]:
+        for ticker in eligible[:8]:
             symbol = ticker["symbol"]
             try:
                 candles = get_klines(symbol, "1m", 35)
@@ -595,7 +610,8 @@ def api_status():
         return jsonify({"running":setting("bot_enabled","0")=="1","mode":state["mode"],
                         "last_scan":state["last_scan"],"last_fast_scan":state["last_fast_scan"],
                         "status":state["market_status"],"error":state["scan_error"],
-                        "signals":state["signals"][:15],"fast_signals":state["fast_signals"]})
+                        "signals":state["signals"][:15],"fast_signals":state["fast_signals"],
+                        "fast_scan_error":state["fast_scan_error"]})
 
 @app.get("/api/positions")
 def api_positions():
