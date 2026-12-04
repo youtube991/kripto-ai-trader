@@ -632,7 +632,7 @@ def portfolio_daily_pnl(exchange_name="global", quote_asset="USDT"):
         if age <= 30:
             current = float(mark["price"])
             qty = float(trade["amount"])
-            total += (current-float(trade["entry"]))*qty-float(trade.get("entry_fee") or 0)-current*qty*TRADING_FEE_RATE
+            total += (current-float(trade["entry"]))*qty-float(trade["entry_fee"] or 0)-current*qty*TRADING_FEE_RATE
     return total
 
 def record_equity(exchange_name="global", quote_asset="USDT"):
