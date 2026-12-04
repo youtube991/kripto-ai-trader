@@ -128,8 +128,9 @@ def init_db():
                 status TEXT NOT NULL, mode TEXT NOT NULL, opened_at TEXT NOT NULL, closed_at TEXT, reason TEXT)""")
             c.execute("""CREATE TABLE IF NOT EXISTS equity (
                 id BIGSERIAL PRIMARY KEY, ts TEXT NOT NULL, balance DOUBLE PRECISION NOT NULL)""")
-            for name, typ in [("high_water","DOUBLE PRECISION"),("trailing_stop","DOUBLE PRECISION"),("entry_fee","DOUBLE PRECISION DEFAULT 0"),("exit_fee","DOUBLE PRECISION DEFAULT 0"),("entry_order_id","TEXT"),("exit_order_id","TEXT"),("last_checked_at","TEXT"),("peak_pnl_pct","DOUBLE PRECISION DEFAULT 0")]:
+            for name, typ in [("high_water","DOUBLE PRECISION"),("trailing_stop","DOUBLE PRECISION"),("entry_fee","DOUBLE PRECISION DEFAULT 0"),("exit_fee","DOUBLE PRECISION DEFAULT 0"),("entry_order_id","TEXT"),("exit_order_id","TEXT"),("last_checked_at","TEXT"),("peak_pnl_pct","DOUBLE PRECISION DEFAULT 0"),("exchange","TEXT NOT NULL DEFAULT 'global'"),("quote_asset","TEXT NOT NULL DEFAULT 'USDT'")]:
                 c.execute(f"ALTER TABLE trades ADD COLUMN IF NOT EXISTS {name} {typ}")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_trades_portfolio_status ON trades(exchange,quote_asset,status)")
         # Migrate any SQLite history still present on the service's local disk.
         if os.path.exists(DB_PATH):
             try:
@@ -165,11 +166,17 @@ def init_db():
             c.execute("""CREATE TABLE IF NOT EXISTS equity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, balance REAL NOT NULL)""")
             existing = {row["name"] for row in c.execute("PRAGMA table_info(trades)").fetchall()}
-            for name, typ in [("high_water","REAL"),("trailing_stop","REAL"),("entry_fee","REAL DEFAULT 0"),("exit_fee","REAL DEFAULT 0"),("entry_order_id","TEXT"),("exit_order_id","TEXT"),("last_checked_at","TEXT"),("peak_pnl_pct","REAL DEFAULT 0")]:
+            for name, typ in [("high_water","REAL"),("trailing_stop","REAL"),("entry_fee","REAL DEFAULT 0"),("exit_fee","REAL DEFAULT 0"),("entry_order_id","TEXT"),("exit_order_id","TEXT"),("last_checked_at","TEXT"),("peak_pnl_pct","REAL DEFAULT 0"),("exchange","TEXT NOT NULL DEFAULT 'global'"),("quote_asset","TEXT NOT NULL DEFAULT 'USDT'")]:
                 if name not in existing:
                     c.execute(f"ALTER TABLE trades ADD COLUMN {name} {typ}")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_trades_portfolio_status ON trades(exchange,quote_asset,status)")
     if not setting("paper_balance"):
         set_setting("paper_balance", str(PAPER_START_BALANCE))
+    for exchange_name, quote in (("global","USDT"),("tr","USDT"),("tr","TRY")):
+        key = f"paper_balance_{exchange_name}_{quote}"
+        if not setting(key):
+            initial = setting("paper_balance", str(PAPER_START_BALANCE)) if exchange_name == "global" and quote == "USDT" else str(PAPER_START_BALANCE)
+            set_setting(key, initial)
     if not setting("bot_enabled"):
         set_setting("bot_enabled", "0")
 
@@ -260,8 +267,13 @@ def indicators(klines):
         for a,b in zip(vals[:-1], vals[1:]):
             gains.append(max(b-a, 0)); losses.append(max(a-b, 0))
         if len(gains) < period: return 50.0
-        ag = sum(gains[-period:])/period; al = sum(losses[-period:])/period
-        if al == 0: return 100.0
+        ag = sum(gains[:period]) / period
+        al = sum(losses[:period]) / period
+        for gain, loss in zip(gains[period:], losses[period:]):
+            ag = ((period - 1) * ag + gain) / period
+            al = ((period - 1) * al + loss) / period
+        if al == 0: return 100.0 if ag > 0 else 50.0
+        if ag == 0: return 0.0
         return 100 - 100/(1+ag/al)
     e9, e21, e50 = ema(closes,9), ema(closes,21), ema(closes,50)
     macd_line = ema(closes,12)[-1] - ema(closes,26)[-1]
@@ -273,7 +285,7 @@ def indicators(klines):
     atr = sum(true_ranges[-14:]) / max(1,len(true_ranges[-14:]))
     return {"price":closes[-1], "rsi":rsi(closes), "ema9":e9[-1], "ema21":e21[-1],
             "ema50":e50[-1], "macd":macd_line, "macd_signal":signal_line,
-            "volume_ratio":vol_ratio, "change_pct":change_5m, "atr":atr,
+            "volume_ratio":vol_ratio, "change_pct":change_5m, "change_15m":change_5m, "atr":atr,
             "atr_pct":(atr/closes[-1]*100) if closes[-1] else 0,
             "high":max(highs[-20:]), "low":min(lows[-20:])}
 
@@ -566,87 +578,121 @@ def get_all_spot_prices(max_age=30):
         return stale
 
 
-def current_price(symbol):
+def current_price(symbol, exchange_name="global"):
+    if exchange_name == "tr":
+        candles = get_binance_tr_klines(symbol, "1m", 2)
+        cache = tr_klines_cache.get((str(symbol).replace("_", ""), "1m", 2))
+        if not candles or not cache or time.monotonic() - cache["ts"] > 60:
+            raise RuntimeError("Binance TR pozisyon fiyatı güncel değil; yönetim güvenlik için bekletildi.")
+        return float(candles[-1][4])
     prices = get_all_spot_prices(max_age=5)
-    if symbol not in prices:
-        raise RuntimeError("Bu sembol için güncel/önbellek fiyatı henüz yok: " + symbol)
+    with lock:
+        age = time.monotonic() - price_cache.get("ticker_ts", 0)
+    if age > 30 or symbol not in prices:
+        raise RuntimeError("Global pozisyon fiyatı güncel değil; eski fiyatla stop/hedef kararı verilmeyecek.")
     return float(prices[symbol])
 
-def open_positions():
-    with db() as c:
-        return c.execute("SELECT * FROM trades WHERE status='OPEN' ORDER BY id DESC").fetchall()
+def balance_key(exchange_name, quote_asset):
+    return f"paper_balance_{exchange_name}_{quote_asset}"
 
-def current_balance():
-    return float(setting("paper_balance", PAPER_START_BALANCE))
-
-def daily_realized_loss():
+def open_positions(exchange_name=None, quote_asset=None):
+    sql = "SELECT * FROM trades WHERE status='OPEN'"
+    params = []
+    if exchange_name:
+        sql += " AND exchange=?"; params.append(exchange_name)
+    if quote_asset:
+        sql += " AND quote_asset=?"; params.append(quote_asset)
+    sql += " ORDER BY id DESC"
     with db() as c:
-        rows = c.execute("SELECT pnl FROM trades WHERE status='CLOSED' AND closed_at >= ?",
-                         (datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat(),)).fetchall()
+        return c.execute(sql, tuple(params)).fetchall()
+
+def current_balance(exchange_name="global", quote_asset="USDT"):
+    legacy = setting("paper_balance", PAPER_START_BALANCE) if exchange_name == "global" and quote_asset == "USDT" else PAPER_START_BALANCE
+    return float(setting(balance_key(exchange_name, quote_asset), legacy))
+
+def daily_realized_loss(exchange_name="global", quote_asset="USDT"):
+    with db() as c:
+        rows = c.execute("SELECT pnl FROM trades WHERE status='CLOSED' AND exchange=? AND quote_asset=? AND closed_at >= ?",
+                         (exchange_name, quote_asset, datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat())).fetchall()
     return sum(float(r["pnl"]) for r in rows)
 
-def record_equity():
+def record_equity(exchange_name="global", quote_asset="USDT"):
     with db() as c:
-        c.execute("INSERT INTO equity(ts,balance) VALUES(?,?)", (now(), current_balance()))
+        c.execute("INSERT INTO equity(ts,balance) VALUES(?,?)", (now(), current_balance(exchange_name, quote_asset)))
 
-def open_paper_trade(signal):
-    # Real-money routing remains disabled until native protective orders and reconciliation exist.
+def open_paper_trade(signal, exchange_name="global"):
     if state["mode"] == "live":
         log.warning("Canlı emir engellendi: korumalı canlı emir yürütücüsü henüz etkin değil.")
-        return
-    if signal["score"] < 70 or signal["crash"] or daily_realized_loss() <= -PAPER_START_BALANCE*MAX_DAILY_LOSS:
-        return
-    existing = open_positions()
-    if len(existing) >= MAX_POSITIONS or any(p["symbol"] == signal["symbol"] for p in existing):
-        return
+        return False
+    quote_asset = "USDT" if exchange_name == "global" else str(signal.get("quote_asset") or "TRY").upper()
+    if exchange_name not in ("global", "tr") or quote_asset not in ("USDT", "TRY"):
+        return False
+    if signal.get("price_stale") or signal.get("crash") or signal.get("score", 0) < 70:
+        return False
+    balance = current_balance(exchange_name, quote_asset)
+    if daily_realized_loss(exchange_name, quote_asset) <= -balance*MAX_DAILY_LOSS:
+        return False
+    symbol = str(signal.get("symbol") or signal.get("raw_symbol") or "").replace("_", "")
+    if not symbol or float(signal.get("price") or 0) <= 0:
+        return False
+    existing = open_positions(exchange_name, quote_asset)
+    if len(existing) >= MAX_POSITIONS or any(p["symbol"] == symbol for p in existing):
+        return False
     price = float(signal["price"])
     atr_pct = float((signal.get("indicators") or {}).get("atr_pct") or 1.4) / 100
     stop_pct = min(0.04, max(0.012, atr_pct*1.8))
-    balance = current_balance()
-    if balance <= 0: return
-    risk_cash = balance*RISK_PER_TRADE
-    notional = min(risk_cash/stop_pct, balance*0.25)
+    if balance <= 0: return False
+    notional = min((balance*RISK_PER_TRADE)/stop_pct, balance*0.25)
     entry_price = price*(1+SIMULATED_SLIPPAGE)
     qty = notional/entry_price
     entry_fee = notional*TRADING_FEE_RATE
-    if notional < 10 or notional+entry_fee > balance: return
+    if notional < (10 if quote_asset == "USDT" else 100) or notional+entry_fee > balance: return False
     stop, target = entry_price*(1-stop_pct), entry_price*(1+stop_pct*2)
+    key = balance_key(exchange_name, quote_asset)
     with db() as c:
-        row = c.execute("SELECT value FROM settings WHERE key='paper_balance'").fetchone()
-        cash = float(row["value"]) if row else PAPER_START_BALANCE
-        count = c.execute("SELECT COUNT(*) AS n FROM trades WHERE status='OPEN'").fetchone()["n"]
-        duplicate = c.execute("SELECT id FROM trades WHERE status='OPEN' AND symbol=?", (signal["symbol"],)).fetchone()
-        if cash < notional+entry_fee or count >= MAX_POSITIONS or duplicate: return
-        c.execute("UPDATE settings SET value=? WHERE key='paper_balance'", (str(cash-notional-entry_fee),))
+        row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        cash = float(row["value"]) if row else balance
+        count = c.execute("SELECT COUNT(*) AS n FROM trades WHERE status='OPEN' AND exchange=? AND quote_asset=?",
+                          (exchange_name, quote_asset)).fetchone()["n"]
+        duplicate = c.execute("SELECT id FROM trades WHERE status='OPEN' AND exchange=? AND quote_asset=? AND symbol=?",
+                              (exchange_name, quote_asset, symbol)).fetchone()
+        if cash < notional+entry_fee or count >= MAX_POSITIONS or duplicate: return False
+        c.execute("UPDATE settings SET value=? WHERE key=?", (str(cash-notional-entry_fee), key))
         c.execute("""INSERT INTO trades(symbol,side,entry,amount,stop,target,status,mode,opened_at,
-                     high_water,trailing_stop,entry_fee,exit_fee,last_checked_at,peak_pnl_pct)
-                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                  (signal["symbol"],"BUY",entry_price,qty,stop,target,"OPEN","paper",now(),entry_price,None,entry_fee,0,now(),0))
-    record_equity()
+                     high_water,trailing_stop,entry_fee,exit_fee,last_checked_at,peak_pnl_pct,exchange,quote_asset)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  (symbol,"BUY",entry_price,qty,stop,target,"OPEN","paper",now(),entry_price,None,entry_fee,0,now(),0,exchange_name,quote_asset))
+    record_equity(exchange_name, quote_asset)
+    return True
 
 def close_trade(trade, price, reason):
     if trade["mode"] == "live":
         log.error("Canlı pozisyon kapatma engellendi; borsa hesabı manuel kontrol edilmeli.")
-        return
+        return False
     qty, entry = float(trade["amount"]), float(trade["entry"])
     exit_price = float(price)*(1-SIMULATED_SLIPPAGE)
     exit_fee = exit_price*qty*TRADING_FEE_RATE
     entry_fee = float(trade["entry_fee"] or 0)
     pnl = (exit_price-entry)*qty-entry_fee-exit_fee
+    exchange_name = trade["exchange"] or "global"
+    quote_asset = trade["quote_asset"] or "USDT"
+    key = balance_key(exchange_name, quote_asset)
     with db() as c:
         cur = c.execute("""UPDATE trades SET exit=?,pnl=?,status='CLOSED',closed_at=?,reason=?,
                            exit_fee=?,last_checked_at=? WHERE id=? AND status='OPEN'""",
                         (exit_price,pnl,now(),reason,exit_fee,now(),trade["id"]))
         if cur.rowcount:
-            row = c.execute("SELECT value FROM settings WHERE key='paper_balance'").fetchone()
+            row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
             cash = float(row["value"]) if row else PAPER_START_BALANCE
-            c.execute("UPDATE settings SET value=? WHERE key='paper_balance'", (str(cash+exit_price*qty-exit_fee),))
-    if cur.rowcount: record_equity()
+            c.execute("UPDATE settings SET value=? WHERE key=?", (str(cash+exit_price*qty-exit_fee), key))
+    if cur.rowcount: record_equity(exchange_name, quote_asset)
+    return bool(cur.rowcount)
 
 def manage_positions():
     for trade in open_positions():
         try:
-            price = current_price(trade["symbol"])
+            exchange_name = trade["exchange"] or "global"
+            price = current_price(trade["symbol"], exchange_name)
             entry, initial_stop = float(trade["entry"]), float(trade["stop"])
             risk_unit = max(entry-initial_stop, entry*0.005)
             high_water = max(float(trade["high_water"] or entry), price)
@@ -669,7 +715,8 @@ def manage_positions():
                 continue
             last_candle_check = position_candle_check.get(trade["symbol"], 0)
             if time.monotonic()-last_candle_check >= 60:
-                candles = get_klines(trade["symbol"],"5m",4)
+                candles = (get_binance_tr_klines(trade["symbol"],"5m",4) if exchange_name == "tr"
+                           else get_klines(trade["symbol"],"5m",4))
                 position_candle_check[trade["symbol"]] = time.monotonic()
                 closed = candles[:-1]
                 if len(closed)>=2:
@@ -715,7 +762,10 @@ def worker():
             next_fast_scan = time.monotonic() + FAST_SCAN_INTERVAL
         if current >= next_tr_scan:
             try:
-                scan_binance_tr_market()
+                tr_results = scan_binance_tr_market()
+                if setting("bot_enabled", "0") == "1" and setting("trade_exchange", "global") == "tr":
+                    for signal in tr_results[:12]:
+                        open_paper_trade(signal, "tr")
             except Exception:
                 log.exception("Binance TR piyasa taraması döngüsü başarısız")
             next_tr_scan = time.monotonic() + max(SCAN_INTERVAL, 300)
@@ -743,8 +793,11 @@ def index():
         trades = c.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 30").fetchall()
         stats = c.execute("""SELECT COUNT(*) total, SUM(CASE WHEN pnl>0 THEN 1 ELSE 0 END) wins,
                             COALESCE(SUM(pnl),0) pnl FROM trades WHERE status='CLOSED'""").fetchone()
+    selected_exchange = setting("trade_exchange", "global")
+    selected_quote = "USDT" if selected_exchange == "global" else "TRY"
     return render_template("index.html", state=state, trades=trades, stats=stats,
-                           balance=current_balance(), positions=open_positions(),
+                           balance=current_balance(selected_exchange, selected_quote), positions=open_positions(),
+                           portfolio_exchange=selected_exchange, portfolio_quote=selected_quote,
                            trade_exchange=setting("trade_exchange", "global"),
                            bot_enabled=setting("bot_enabled","0")=="1",
                            live_allowed=ALLOW_LIVE and bool(API_KEY and API_SECRET))
@@ -827,6 +880,17 @@ def api_positions():
             age = 999999
         item["price_stale"] = age > 30
         result.append(item)
+    return jsonify(result)
+
+@app.get("/api/portfolios")
+def api_portfolios():
+    result = []
+    for exchange_name, quote in (("global","USDT"),("tr","USDT"),("tr","TRY")):
+        with db() as c:
+            row = c.execute("SELECT COUNT(*) n FROM trades WHERE status='OPEN' AND exchange=? AND quote_asset=?",
+                            (exchange_name, quote)).fetchone()
+        result.append({"exchange":exchange_name,"quote_asset":quote,
+                       "balance":current_balance(exchange_name,quote),"open_positions":int(row["n"])})
     return jsonify(result)
 
 @app.get("/api/trades")
