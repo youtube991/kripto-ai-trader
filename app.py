@@ -31,6 +31,10 @@ BINANCE_TR_API_KEY = os.getenv("BINANCE_TR_API_KEY", "")
 BINANCE_TR_API_SECRET = os.getenv("BINANCE_TR_API_SECRET", "")
 DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", "")
 BASE_URL = os.getenv("BINANCE_MARKET_DATA_URL", "https://data-api.binance.vision")
+BINANCE_TR_PUBLIC_SYMBOLS_URL = "https://www.binance.tr/open/v1/common/symbols"
+BINANCE_TR_KLINES_URL = "https://api.binance.me/api/v1/klines"
+tr_symbols_cache = {"ts": 0.0, "symbols": []}
+tr_symbols_lock = threading.RLock()
 
 app = Flask(__name__)
 app.secret_key = APP_SECRET
@@ -68,7 +72,8 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("kripto-ai-trader")
 
 state = {"running": False, "mode": "paper", "last_scan": None, "market_status": "Hazır",
-         "signals": [], "fast_signals": [], "last_fast_scan": None, "fast_scan_error": None, "scan_error": None, "thread_started": False}
+         "signals": [], "fast_signals": [], "last_fast_scan": None, "fast_scan_error": None, "scan_error": None,
+         "tr_signals": [], "tr_last_scan": None, "tr_scan_error": None, "thread_started": False}
 lock = threading.RLock()
 price_cache = {"ts": 0.0, "prices": {}, "updated_at": None,
                "ticker_ts": 0.0, "ticker_prices": {}}
@@ -282,6 +287,86 @@ def score_market(symbol, k15, k5=None):
             "rsi":round(x["rsi"],1), "volume_ratio":round(x["volume_ratio"],2),
             "trend":"Yükseliş" if x["ema9"]>x["ema21"] else "Yatay / Zayıf",
             "reasons":reasons, "crash":crash, "indicators":x}
+
+def get_binance_tr_symbols():
+    """Discover active Binance TR MAIN spot markets; do not assume every Global pair exists on TR."""
+    current = time.monotonic()
+    with tr_symbols_lock:
+        if tr_symbols_cache["symbols"] and current - tr_symbols_cache["ts"] < 900:
+            return tr_symbols_cache["symbols"]
+    response = requests.get(BINANCE_TR_PUBLIC_SYMBOLS_URL, timeout=15)
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("code") != 0:
+        raise RuntimeError("Binance TR sembol listesi alınamadı")
+    data = payload.get("data") or {}
+    items = data.get("list") or []
+    symbols = [
+        item for item in items
+        if int(item.get("type", 0) or 0) == 1
+        and item.get("spotTradingEnable", 1) == 1
+        and item.get("quoteAsset") == "USDT"
+        and item.get("baseAsset") and item.get("symbol")
+    ]
+    with tr_symbols_lock:
+        tr_symbols_cache["symbols"] = symbols
+        tr_symbols_cache["ts"] = time.monotonic()
+    return symbols
+
+
+def get_binance_tr_klines(symbol, interval="15m", limit=120):
+    """Binance TR MAIN symbolType=1 public klines endpoint."""
+    market_symbol = str(symbol).replace("_", "")
+    response = requests.get(
+        BINANCE_TR_KLINES_URL,
+        params={"symbol": market_symbol, "interval": interval, "limit": limit},
+        timeout=15
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("code") != 0:
+        raise RuntimeError("Binance TR mum verisi alınamadı")
+    return payload.get("data") or []
+
+
+def scan_binance_tr_market():
+    """Independent Binance TR scanner. Failures never overwrite the Global scanner state."""
+    try:
+        markets = get_binance_tr_symbols()
+        # Bound REST load on the free web instance; every selected pair is verified as TR-listed.
+        selected = markets[:12]
+        results = []
+        for market in selected:
+            raw_symbol = str(market["symbol"]).replace("_", "")
+            try:
+                candles = get_binance_tr_klines(raw_symbol, "15m", 120)
+                closed = candles[:-1]
+                if len(closed) < 60:
+                    continue
+                item = score_market(raw_symbol, closed)
+                item.update({
+                    "exchange": "Binance TR",
+                    "raw_symbol": raw_symbol,
+                    "pair": market.get("symbol"),
+                    "base_asset": market.get("baseAsset"),
+                    "quote_asset": market.get("quoteAsset"),
+                })
+                results.append(item)
+                time.sleep(0.08)
+            except Exception as exc:
+                log.warning("Binance TR taraması atlandı %s: %s", raw_symbol, exc)
+        results.sort(key=lambda item: item["score"], reverse=True)
+        with lock:
+            state["tr_signals"] = results[:12]
+            state["tr_last_scan"] = now()
+            state["tr_scan_error"] = None
+        return results
+    except Exception as exc:
+        with lock:
+            state["tr_scan_error"] = str(exc)[:180]
+        log.warning("Binance TR piyasa taraması başarısız: %s", exc)
+        return []
+
 
 def scan_market():
     try:
@@ -544,15 +629,18 @@ def worker():
     # Separate clocks keep the slower trend scan independent from the fast radar.
     next_main_scan = 0
     next_fast_scan = 0
+    next_tr_scan = 0
     next_position_check = 0
     while True:
         current = time.monotonic()
         if current >= next_main_scan:
             try:
                 results = scan_market()
-                if setting("bot_enabled", "0") == "1":
+                if setting("bot_enabled", "0") == "1" and setting("trade_exchange", "global") == "global":
                     for signal in results[:15]:
                         open_paper_trade(signal)
+                elif setting("bot_enabled", "0") == "1":
+                    log.info("Binance TR seçili: TR uyumlu sanal pozisyon yöneticisi doğrulanana kadar otomatik işlem açılmıyor.")
             except Exception:
                 log.exception("Ana piyasa taraması başarısız")
             next_main_scan = time.monotonic() + SCAN_INTERVAL
@@ -562,6 +650,12 @@ def worker():
             except Exception:
                 log.exception("Hızlı fırsat taraması döngüsü başarısız")
             next_fast_scan = time.monotonic() + FAST_SCAN_INTERVAL
+        if current >= next_tr_scan:
+            try:
+                scan_binance_tr_market()
+            except Exception:
+                log.exception("Binance TR piyasa taraması döngüsü başarısız")
+            next_tr_scan = time.monotonic() + max(SCAN_INTERVAL, 300)
         if current >= next_position_check:
             try:
                 # Stop/target monitoring continues even when new entries are stopped.
@@ -588,13 +682,19 @@ def index():
                             COALESCE(SUM(pnl),0) pnl FROM trades WHERE status='CLOSED'""").fetchone()
     return render_template("index.html", state=state, trades=trades, stats=stats,
                            balance=current_balance(), positions=open_positions(),
+                           trade_exchange=setting("trade_exchange", "global"),
                            bot_enabled=setting("bot_enabled","0")=="1",
                            live_allowed=ALLOW_LIVE and bool(API_KEY and API_SECRET))
 
 @app.post("/control")
 def control():
     action = request.form.get("action")
-    if action == "start":
+    if action == "exchange":
+        requested_exchange = request.form.get("trade_exchange", "global")
+        if requested_exchange in ("global", "tr"):
+            set_setting("trade_exchange", requested_exchange)
+            flash("Seçilen işlem borsası: " + ("Binance Global" if requested_exchange == "global" else "Binance TR") + ". Gerçek emirler kapalı; sanal işlem yönlendirmesi ayrıca doğrulanıyor.")
+    elif action == "start":
         if state["mode"] == "live":
             flash("Gerçek emir gönderimi güvenlik nedeniyle kapalı. Korumalı canlı emir altyapısı tamamlanmalı.")
         else:
@@ -637,7 +737,10 @@ def api_status():
                         "last_scan":state["last_scan"],"last_fast_scan":state["last_fast_scan"],
                         "status":state["market_status"],"error":state["scan_error"],
                         "signals":state["signals"][:15],"fast_signals":state["fast_signals"],
-                        "fast_scan_error":state["fast_scan_error"]})
+                        "fast_scan_error":state["fast_scan_error"],
+                        "tr_signals":state["tr_signals"], "tr_last_scan":state["tr_last_scan"],
+                        "tr_scan_error":state["tr_scan_error"],
+                        "trade_exchange":setting("trade_exchange", "global")})
 
 @app.get("/api/positions")
 def api_positions():
