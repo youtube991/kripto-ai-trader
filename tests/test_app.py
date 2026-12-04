@@ -114,8 +114,9 @@ class AppSmokeTests(unittest.TestCase):
         try:
             trader.price_cache["ticker_ts"] = __import__("time").monotonic() - 90
             trader.price_cache["ticker_prices"] = {"BTCUSDT": 100.0}
-            with self.assertRaises(RuntimeError):
-                trader.current_price("BTCUSDT", "global")
+            with patch.object(trader, "get_all_spot_prices", return_value={"BTCUSDT": 100.0}):
+                with self.assertRaises(RuntimeError):
+                    trader.current_price("BTCUSDT", "global")
         finally:
             trader.price_cache["ticker_ts"] = original_ts
             trader.price_cache["ticker_prices"] = original_prices
