@@ -14,7 +14,7 @@ DB_PATH = os.getenv("DB_PATH", "trader.db")
 DATABASE_URL = os.getenv("DATABASE_URL", "").replace("postgres://", "postgresql://", 1)
 SCAN_INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "300")))
 FAST_SCAN_INTERVAL = max(15, int(os.getenv("FAST_SCAN_INTERVAL_SECONDS", "30")))
-POSITION_CHECK_INTERVAL = max(5, int(os.getenv("POSITION_CHECK_INTERVAL_SECONDS", "10")))
+POSITION_CHECK_INTERVAL = max(5, int(os.getenv("POSITION_CHECK_INTERVAL_SECONDS", "15")))
 MAX_POSITIONS = int(os.getenv("MAX_POSITIONS", "3"))
 RISK_PER_TRADE = min(0.02, max(0.0025, float(os.getenv("RISK_PER_TRADE", "0.01"))))
 MAX_DAILY_LOSS = min(0.10, max(0.01, float(os.getenv("MAX_DAILY_LOSS", "0.03"))))
@@ -27,7 +27,7 @@ ALLOW_LIVE = os.getenv("ALLOW_LIVE_TRADING", "false").lower() == "true"
 API_KEY = os.getenv("BINANCE_API_KEY", "")
 API_SECRET = os.getenv("BINANCE_API_SECRET", "")
 DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", "")
-BASE_URL = os.getenv("BINANCE_BASE_URL", "https://api.binance.com")
+BASE_URL = os.getenv("BINANCE_MARKET_DATA_URL", "https://data-api.binance.vision")
 
 app = Flask(__name__)
 app.secret_key = APP_SECRET
@@ -48,9 +48,14 @@ log = logging.getLogger("kripto-ai-trader")
 state = {"running": False, "mode": "paper", "last_scan": None, "market_status": "Hazır",
          "signals": [], "fast_signals": [], "last_fast_scan": None, "fast_scan_error": None, "scan_error": None, "thread_started": False}
 lock = threading.RLock()
-price_cache = {"ts": 0.0, "prices": {}, "updated_at": None}
+price_cache = {"ts": 0.0, "prices": {}, "updated_at": None,
+               "ticker_ts": 0.0, "ticker_prices": {}}
 position_price_cache = {}
 position_price_lock = threading.RLock()
+public_api_lock = threading.RLock()
+public_api_last_call = 0.0
+public_api_backoff_until = 0.0
+position_candle_check = {}
 
 class PostgresCompat:
     def __init__(self):
@@ -145,9 +150,28 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 def public_get(path, params=None):
-    r = requests.get(BASE_URL + path, params=params, timeout=15)
-    r.raise_for_status()
-    return r.json()
+    global public_api_last_call, public_api_backoff_until
+    with public_api_lock:
+        wait = public_api_backoff_until - time.monotonic()
+        if wait > 0:
+            raise RuntimeError("Binance piyasa verisi geçici hız sınırında; yeniden denenecek.")
+        spacing = 0.12 - (time.monotonic() - public_api_last_call)
+        if spacing > 0:
+            time.sleep(spacing)
+        public_api_last_call = time.monotonic()
+    response = requests.get(BASE_URL + path, params=params, timeout=15)
+    if response.status_code in (418, 429):
+        retry_after = response.headers.get("Retry-After")
+        try:
+            delay = max(30, min(300, int(float(retry_after)))) if retry_after else 60
+        except (TypeError, ValueError):
+            delay = 60
+        with public_api_lock:
+            public_api_backoff_until = time.monotonic() + delay
+        log.warning("Binance hız sınırı (%s); %s saniye bekleme uygulanıyor.", response.status_code, delay)
+        response.raise_for_status()
+    response.raise_for_status()
+    return response.json()
 
 def get_klines(symbol, interval="15m", limit=120):
     return public_get("/api/v3/klines", {"symbol": symbol, "interval": interval, "limit": limit})
@@ -311,7 +335,20 @@ def exchange():
                          "options":{"defaultType":"spot"}})
 
 def current_price(symbol):
-    return float(public_get("/api/v3/ticker/price", {"symbol":symbol})["price"])
+    now_mono = time.monotonic()
+    with lock:
+        cached = price_cache.get("ticker_prices", {})
+        if now_mono-price_cache.get("ticker_ts",0) < 5 and symbol in cached:
+            return float(cached[symbol])
+    # One public ticker snapshot serves every open position instead of one request per coin.
+    tickers = public_get("/api/v3/ticker/price")
+    prices = {item["symbol"]:float(item["price"]) for item in tickers if item.get("symbol") and item.get("price")}
+    with lock:
+        price_cache["ticker_prices"] = prices
+        price_cache["ticker_ts"] = time.monotonic()
+    if symbol not in prices:
+        raise RuntimeError("Binance spot fiyatı bulunamadı: "+symbol)
+    return float(prices[symbol])
 
 def open_positions():
     with db() as c:
@@ -408,13 +445,16 @@ def manage_positions():
             if price >= float(trade["target"]):
                 close_trade(trade,price,"Kâr hedefi")
                 continue
-            candles = get_klines(trade["symbol"],"5m",4)
-            closed = candles[:-1]
-            if len(closed)>=2:
-                prev,last = float(closed[-2][4]),float(closed[-1][4])
-                if prev>0 and last/prev-1<=-0.025:
-                    close_trade(trade,price,"5 dk ani düşüş koruması")
-                    continue
+            last_candle_check = position_candle_check.get(trade["symbol"], 0)
+            if time.monotonic()-last_candle_check >= 60:
+                candles = get_klines(trade["symbol"],"5m",4)
+                position_candle_check[trade["symbol"]] = time.monotonic()
+                closed = candles[:-1]
+                if len(closed)>=2:
+                    prev,last = float(closed[-2][4]),float(closed[-1][4])
+                    if prev>0 and last/prev-1<=-0.025:
+                        close_trade(trade,price,"5 dk ani düşüş koruması")
+                        continue
             opened = datetime.fromisoformat(str(trade["opened_at"]).replace("Z","+00:00"))
             age_hours = (datetime.now(timezone.utc)-opened).total_seconds()/3600
             if age_hours>=MAX_HOLD_HOURS and price<entry*1.005:
