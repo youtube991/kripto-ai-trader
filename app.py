@@ -629,10 +629,11 @@ def portfolio_daily_pnl(exchange_name="global", quote_asset="USDT"):
             age = (datetime.now(timezone.utc) - datetime.fromisoformat(updated.replace("Z","+00:00"))).total_seconds() if updated else 999999
         except Exception:
             age = 999999
-        if age <= 30:
-            current = float(mark["price"])
-            qty = float(trade["amount"])
-            total += (current-float(trade["entry"]))*qty-float(trade["entry_fee"] or 0)-current*qty*TRADING_FEE_RATE
+        if age > 30:
+            return None
+        current = float(mark["price"])
+        qty = float(trade["amount"])
+        total += (current-float(trade["entry"]))*qty-float(trade["entry_fee"] or 0)-current*qty*TRADING_FEE_RATE
     return total
 
 def record_equity(exchange_name="global", quote_asset="USDT"):
@@ -649,7 +650,8 @@ def open_paper_trade(signal, exchange_name="global"):
     if signal.get("price_stale") or signal.get("crash") or signal.get("score", 0) < 70:
         return False
     balance = current_balance(exchange_name, quote_asset)
-    if portfolio_daily_pnl(exchange_name, quote_asset) <= -balance*MAX_DAILY_LOSS:
+    daily_pnl = portfolio_daily_pnl(exchange_name, quote_asset)
+    if daily_pnl is None or daily_pnl <= -balance*MAX_DAILY_LOSS:
         return False
     symbol = str(signal.get("symbol") or signal.get("raw_symbol") or "").replace("_", "")
     if not symbol or float(signal.get("price") or 0) <= 0:
