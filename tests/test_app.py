@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 import base64
+from unittest.mock import patch, Mock
 
 os.environ.pop("DATABASE_URL", None)
 os.environ.setdefault("DASHBOARD_PASSWORD", "ci-test-password")
@@ -50,6 +51,32 @@ class AppSmokeTests(unittest.TestCase):
         self.assertGreater(values["atr"], 0)
         self.assertGreater(values["atr_pct"], 0)
         self.assertIn("rsi", values)
+
+    def test_binance_tr_klines_raw_list_response_is_cached(self):
+        trader.tr_klines_cache.clear()
+        trader.tr_api_last_call = 0.0
+        trader.tr_api_backoff_until = 0.0
+        payload = [[1, "1", "2", "0.5", "1.5", "10"]]
+        response = Mock(status_code=200)
+        response.json.return_value = payload
+        with patch.object(trader.requests, "get", return_value=response) as mocked:
+            first = trader.get_binance_tr_klines("BTC_TRY", "15m", 120)
+            second = trader.get_binance_tr_klines("BTC_TRY", "15m", 120)
+        self.assertEqual(first, payload)
+        self.assertEqual(second, payload)
+        mocked.assert_called_once()
+
+    def test_binance_tr_429_sets_shared_cooldown(self):
+        trader.tr_klines_cache.clear()
+        trader.tr_api_last_call = 0.0
+        trader.tr_api_backoff_until = 0.0
+        response = Mock(status_code=429)
+        response.headers = {"Retry-After": "75"}
+        response.raise_for_status.side_effect = trader.requests.HTTPError("429")
+        with patch.object(trader.requests, "get", return_value=response):
+            with self.assertRaises(trader.requests.HTTPError):
+                trader.get_binance_tr_klines("ETH_TRY", "15m", 120)
+        self.assertGreaterEqual(trader.tr_api_backoff_until - __import__("time").monotonic(), 74)
 
 
 if __name__ == "__main__":

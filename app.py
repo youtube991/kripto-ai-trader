@@ -35,6 +35,14 @@ BINANCE_TR_PUBLIC_SYMBOLS_URL = "https://www.binance.tr/open/v1/common/symbols"
 BINANCE_TR_KLINES_URL = "https://api.binance.me/api/v1/klines"
 tr_symbols_cache = {"ts": 0.0, "symbols": []}
 tr_symbols_lock = threading.RLock()
+# Binance TR has a separate public API host and its own cooldown/spacing.
+tr_api_lock = threading.RLock()
+tr_api_last_call = 0.0
+tr_api_backoff_until = 0.0
+tr_klines_cache = {}
+tr_klines_cache_lock = threading.RLock()
+TR_API_MIN_SPACING = max(0.35, float(os.getenv("BINANCE_TR_MIN_REQUEST_SPACING_SECONDS", "0.65")))
+TR_KLINES_CACHE_SECONDS = max(10, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS", "45")))
 
 app = Flask(__name__)
 app.secret_key = APP_SECRET
@@ -320,8 +328,23 @@ def get_binance_tr_symbols():
 
 
 def get_binance_tr_klines(symbol, interval="15m", limit=120):
-    """Binance TR MAIN public klines endpoint; API may return a raw candle list."""
+    """Rate-limited and cached Binance TR public klines; supports raw-list/envelope responses."""
+    global tr_api_last_call, tr_api_backoff_until
     market_symbol = str(symbol).replace("_", "")
+    cache_key = (market_symbol, interval, int(limit))
+    current = time.monotonic()
+    with tr_klines_cache_lock:
+        cached = tr_klines_cache.get(cache_key)
+        if cached and current - cached["ts"] < TR_KLINES_CACHE_SECONDS:
+            return cached["data"]
+    with tr_api_lock:
+        wait = tr_api_backoff_until - time.monotonic()
+        if wait > 0:
+            raise RuntimeError("Binance TR API hız sınırında; güvenli bekleme sürüyor.")
+        spacing = TR_API_MIN_SPACING - (time.monotonic() - tr_api_last_call)
+        if spacing > 0:
+            time.sleep(spacing)
+        tr_api_last_call = time.monotonic()
     response = requests.get(
         BINANCE_TR_KLINES_URL,
         params={"symbol": market_symbol, "interval": interval, "limit": limit},
@@ -329,21 +352,38 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
     )
     if response.status_code in (418, 429):
         retry_after = response.headers.get("Retry-After")
-        log.warning("Binance TR hız sınırı (%s); TR taraması bu tur durduruluyor.", response.status_code)
+        delay = None
+        if retry_after:
+            try:
+                delay = max(1, int(float(retry_after)))
+            except (TypeError, ValueError):
+                try:
+                    from email.utils import parsedate_to_datetime
+                    retry_at = parsedate_to_datetime(retry_after)
+                    delay = max(1, int((retry_at - datetime.now(timezone.utc)).total_seconds()))
+                except Exception:
+                    delay = None
+        if delay is None:
+            delay = 900 if response.status_code == 418 else 60
+        with tr_api_lock:
+            tr_api_backoff_until = max(tr_api_backoff_until, time.monotonic() + delay)
+        log.warning("Binance TR hız sınırı (%s); TR istekleri %s saniye durduruldu.", response.status_code, delay)
         response.raise_for_status()
     response.raise_for_status()
     payload = response.json()
-    # Binance TR's klines endpoint can return the candle array directly,
-    # unlike the symbol/account endpoints which use {code, data} envelopes.
     if isinstance(payload, list):
-        return payload
-    if isinstance(payload, dict):
+        data = payload
+    elif isinstance(payload, dict):
         if payload.get("code") not in (0, "0", None):
             raise RuntimeError("Binance TR mum verisi alınamadı")
         data = payload.get("data") or []
-        if isinstance(data, list):
-            return data
-    raise RuntimeError("Binance TR mum verisi beklenmeyen formatta");
+        if not isinstance(data, list):
+            raise RuntimeError("Binance TR mum verisi beklenmeyen formatta")
+    else:
+        raise RuntimeError("Binance TR mum verisi beklenmeyen formatta")
+    with tr_klines_cache_lock:
+        tr_klines_cache[cache_key] = {"ts": time.monotonic(), "data": data}
+    return data
 
 
 def scan_binance_tr_market():
@@ -371,7 +411,7 @@ def scan_binance_tr_market():
                     "quote_asset": market.get("quoteAsset"),
                 })
                 results.append(item)
-                time.sleep(0.08)
+                # API pacing is enforced centrally to avoid request bursts.
             except Exception as exc:
                 log.warning("Binance TR taraması atlandı %s: %s", raw_symbol, exc)
                 response = getattr(exc, "response", None)
@@ -763,7 +803,8 @@ def api_status():
                         "fast_scan_error":state["fast_scan_error"],
                         "tr_signals":state["tr_signals"], "tr_last_scan":state["tr_last_scan"],
                         "tr_scan_error":state["tr_scan_error"],
-                        "trade_exchange":setting("trade_exchange", "global")})
+                        "trade_exchange":setting("trade_exchange", "global"),
+                        "tr_api_cooldown_active": time.monotonic() < tr_api_backoff_until})
 
 @app.get("/api/positions")
 def api_positions():
