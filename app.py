@@ -320,18 +320,30 @@ def get_binance_tr_symbols():
 
 
 def get_binance_tr_klines(symbol, interval="15m", limit=120):
-    """Binance TR MAIN symbolType=1 public klines endpoint."""
+    """Binance TR MAIN public klines endpoint; API may return a raw candle list."""
     market_symbol = str(symbol).replace("_", "")
     response = requests.get(
         BINANCE_TR_KLINES_URL,
         params={"symbol": market_symbol, "interval": interval, "limit": limit},
         timeout=15
     )
+    if response.status_code in (418, 429):
+        retry_after = response.headers.get("Retry-After")
+        log.warning("Binance TR hız sınırı (%s); TR taraması bu tur durduruluyor.", response.status_code)
+        response.raise_for_status()
     response.raise_for_status()
     payload = response.json()
-    if payload.get("code") != 0:
-        raise RuntimeError("Binance TR mum verisi alınamadı")
-    return payload.get("data") or []
+    # Binance TR's klines endpoint can return the candle array directly,
+    # unlike the symbol/account endpoints which use {code, data} envelopes.
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        if payload.get("code") not in (0, "0", None):
+            raise RuntimeError("Binance TR mum verisi alınamadı")
+        data = payload.get("data") or []
+        if isinstance(data, list):
+            return data
+    raise RuntimeError("Binance TR mum verisi beklenmeyen formatta");
 
 
 def scan_binance_tr_market():
@@ -362,6 +374,10 @@ def scan_binance_tr_market():
                 time.sleep(0.08)
             except Exception as exc:
                 log.warning("Binance TR taraması atlandı %s: %s", raw_symbol, exc)
+                response = getattr(exc, "response", None)
+                if response is not None and response.status_code in (418, 429):
+                    log.warning("Binance TR hız sınırı nedeniyle kalan semboller bu taramada atlandı.")
+                    break
         results.sort(key=lambda item: item["score"], reverse=True)
         with lock:
             state["tr_signals"] = results[:12]
