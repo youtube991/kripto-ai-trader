@@ -253,14 +253,12 @@ def manage_positions():
 def worker():
     while True:
         try:
+            # Always manage existing positions, even after the user stops new entries.
+            results = scan_market()
+            manage_positions()
             if setting("bot_enabled","0") == "1":
-                results = scan_market()
-                manage_positions()
                 for s in results[:15]:
                     open_paper_trade(s)
-            else:
-                # Keep dashboard market scanner useful even while trading is stopped.
-                scan_market()
             time.sleep(SCAN_INTERVAL)
         except Exception as e:
             log.exception("Döngü hatası: %s",e)
