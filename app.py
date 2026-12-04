@@ -810,12 +810,14 @@ def ensure_worker():
 @app.route("/")
 def index():
     ensure_worker()
+    selected_exchange = setting("trade_exchange", "global")
+    selected_quote = "USDT" if selected_exchange == "global" else "TRY"
     with db() as c:
         trades = c.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 30").fetchall()
         stats = c.execute("""SELECT COUNT(*) total, SUM(CASE WHEN pnl>0 THEN 1 ELSE 0 END) wins,
-                            COALESCE(SUM(pnl),0) pnl FROM trades WHERE status='CLOSED'""").fetchone()
-    selected_exchange = setting("trade_exchange", "global")
-    selected_quote = "USDT" if selected_exchange == "global" else "TRY"
+                            COALESCE(SUM(pnl),0) pnl FROM trades
+                            WHERE status='CLOSED' AND exchange=? AND quote_asset=?""",
+                          (selected_exchange, selected_quote)).fetchone()
     return render_template("index.html", state=state, trades=trades, stats=stats,
                            balance=current_balance(selected_exchange, selected_quote), positions=open_positions(),
                            portfolio_exchange=selected_exchange, portfolio_quote=selected_quote,
