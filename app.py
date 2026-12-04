@@ -1,4 +1,4 @@
-import os, time, threading, sqlite3, logging, secrets
+import os, time, threading, sqlite3, logging, secrets, json
 from datetime import datetime, timezone
 from functools import wraps
 from flask import Flask, jsonify, request, render_template, redirect, url_for, session, flash
@@ -44,6 +44,7 @@ log = logging.getLogger("kripto-ai-trader")
 state = {"running": False, "mode": "paper", "last_scan": None, "market_status": "Hazır",
          "signals": [], "fast_signals": [], "last_fast_scan": None, "fast_scan_error": None, "scan_error": None, "thread_started": False}
 lock = threading.RLock()
+price_cache = {"ts": 0.0, "prices": {}, "updated_at": None}
 
 class PostgresCompat:
     def __init__(self):
@@ -450,18 +451,27 @@ def scan():
 
 @app.get("/api/prices")
 def api_prices():
-    # Fetch live spot prices for the symbols currently shown in the scanner.
+    # Browser polling is served from a short cache; request only the displayed symbols.
     with lock:
-        symbols = [s["symbol"] for s in state["signals"]]
+        symbols = [s["symbol"] for s in state["signals"][:20]]
+        if time.time() - price_cache["ts"] < 5 and price_cache["prices"]:
+            return jsonify({"prices": price_cache["prices"], "updated_at": price_cache["updated_at"]})
     if not symbols:
         return jsonify({"prices": {}, "updated_at": now()})
     try:
-        tickers = public_get("/api/v3/ticker/price")
-        wanted = set(symbols)
-        prices = {t["symbol"]: float(t["price"]) for t in tickers if t.get("symbol") in wanted}
-        return jsonify({"prices": prices, "updated_at": now()})
+        tickers = public_get("/api/v3/ticker/price", {"symbols": json.dumps(symbols)})
+        prices = {t["symbol"]: float(t["price"]) for t in tickers if t.get("symbol") in symbols}
+        updated = now()
+        with lock:
+            price_cache.update({"ts": time.time(), "prices": prices, "updated_at": updated})
+        return jsonify({"prices": prices, "updated_at": updated})
     except Exception as e:
         log.warning("Canlı fiyat güncellemesi başarısız: %s", e)
+        with lock:
+            cached = dict(price_cache["prices"])
+            updated = price_cache["updated_at"]
+        if cached:
+            return jsonify({"prices": cached, "updated_at": updated, "stale": True})
         return jsonify({"prices": {}, "error": "Fiyat verisi şu anda alınamadı."}), 503
 
 @app.get("/api/status")
