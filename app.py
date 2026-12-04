@@ -304,6 +304,7 @@ def score_market(symbol, k15, k5=None):
     if x["change_pct"] < -4: score -= 40; reasons.append("Ani düşüş filtresi")
     crash = x["change_pct"] <= -2.5
     return {"symbol":symbol, "price":x["price"], "score":max(0,min(100,score)),
+            "decision_engine":"technical_rules", "decision_explanation":"EMA, MACD, RSI, hacim ve volatilite filtreleri",
             "rsi":round(x["rsi"],1), "volume_ratio":round(x["volume_ratio"],2),
             "trend":"Yükseliş" if x["ema9"]>x["ema21"] else "Yatay / Zayıf",
             "reasons":reasons, "crash":crash, "indicators":x}
@@ -616,6 +617,24 @@ def daily_realized_loss(exchange_name="global", quote_asset="USDT"):
                          (exchange_name, quote_asset, datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat())).fetchall()
     return sum(float(r["pnl"]) for r in rows)
 
+def portfolio_daily_pnl(exchange_name="global", quote_asset="USDT"):
+    """Realized daily PnL plus fresh marked PnL; stale marks never affect risk decisions."""
+    total = daily_realized_loss(exchange_name, quote_asset)
+    with position_price_lock:
+        marks = dict(position_price_cache)
+    for trade in open_positions(exchange_name, quote_asset):
+        mark = marks.get((exchange_name, trade["symbol"]), {})
+        updated = mark.get("updated_at")
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(updated.replace("Z","+00:00"))).total_seconds() if updated else 999999
+        except Exception:
+            age = 999999
+        if age <= 30:
+            current = float(mark["price"])
+            qty = float(trade["amount"])
+            total += (current-float(trade["entry"]))*qty-float(trade.get("entry_fee") or 0)-current*qty*TRADING_FEE_RATE
+    return total
+
 def record_equity(exchange_name="global", quote_asset="USDT"):
     with db() as c:
         c.execute("INSERT INTO equity(ts,balance) VALUES(?,?)", (now(), current_balance(exchange_name, quote_asset)))
@@ -630,7 +649,7 @@ def open_paper_trade(signal, exchange_name="global"):
     if signal.get("price_stale") or signal.get("crash") or signal.get("score", 0) < 70:
         return False
     balance = current_balance(exchange_name, quote_asset)
-    if daily_realized_loss(exchange_name, quote_asset) <= -balance*MAX_DAILY_LOSS:
+    if portfolio_daily_pnl(exchange_name, quote_asset) <= -balance*MAX_DAILY_LOSS:
         return False
     symbol = str(signal.get("symbol") or signal.get("raw_symbol") or "").replace("_", "")
     if not symbol or float(signal.get("price") or 0) <= 0:
@@ -702,7 +721,7 @@ def manage_positions():
                 trailing = max(trailing, entry+entry*TRADING_FEE_RATE*2, high_water-risk_unit)
             effective_stop = max(initial_stop, trailing)
             with position_price_lock:
-                position_price_cache[trade["symbol"]] = {"price":price,"updated_at":now()}
+                position_price_cache[(exchange_name, trade["symbol"])] = {"price":price,"updated_at":now()}
             with db() as c:
                 c.execute("""UPDATE trades SET high_water=?,trailing_stop=?,peak_pnl_pct=?,last_checked_at=?
                              WHERE id=? AND status='OPEN'""",
@@ -866,7 +885,8 @@ def api_positions():
     result = []
     for row in open_positions():
         item = dict(row)
-        mark = marks.get(item["symbol"], {})
+        exchange_name = item.get("exchange") or "global"
+        mark = marks.get((exchange_name, item["symbol"]), {})
         current, entry, qty = float(mark.get("price") or item["entry"]), float(item["entry"]), float(item["amount"])
         item["current_price"] = current
         item["unrealized_pnl"] = (current-entry)*qty-float(item.get("entry_fee") or 0)-current*qty*TRADING_FEE_RATE
@@ -879,6 +899,8 @@ def api_positions():
         except Exception:
             age = 999999
         item["price_stale"] = age > 30
+        item["exchange"] = exchange_name
+        item["quote_asset"] = item.get("quote_asset") or "USDT"
         result.append(item)
     return jsonify(result)
 
