@@ -362,6 +362,22 @@ def scan():
     except Exception as e: flash("Tarama başarısız: " + str(e)[:150])
     return redirect(url_for("index"))
 
+@app.get("/api/prices")
+def api_prices():
+    # Fetch live spot prices for the symbols currently shown in the scanner.
+    with lock:
+        symbols = [s["symbol"] for s in state["signals"]]
+    if not symbols:
+        return jsonify({"prices": {}, "updated_at": now()})
+    try:
+        tickers = public_get("/api/v3/ticker/price")
+        wanted = set(symbols)
+        prices = {t["symbol"]: float(t["price"]) for t in tickers if t.get("symbol") in wanted}
+        return jsonify({"prices": prices, "updated_at": now()})
+    except Exception as e:
+        log.warning("Canlı fiyat güncellemesi başarısız: %s", e)
+        return jsonify({"prices": {}, "error": "Fiyat verisi şu anda alınamadı."}), 503
+
 @app.get("/api/status")
 def api_status():
     return jsonify({"running":setting("bot_enabled","0")=="1","mode":state["mode"],
