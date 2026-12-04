@@ -1,7 +1,17 @@
 <!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b1220"><link rel="manifest" href="/manifest.webmanifest"><title>Kripto AI Trader</title><style>
 :root{color-scheme:dark}body{margin:0;background:#0b1220;color:#edf3fb;font:15px system-ui;padding:16px}main{max-width:1050px;margin:auto}header,.card{background:#131e30;border:1px solid #29384d;border-radius:14px;padding:16px;margin:12px 0}h1{font-size:22px;margin:0 0 6px}.muted,small{color:#9aa9bd}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.metric{font-size:22px;font-weight:700}button{padding:10px 14px;border:0;border-radius:8px;background:#6ba8ff;color:#08111f;font-weight:bold;margin:4px}button.stop{background:#572a39;color:#fff}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:9px;border-bottom:1px solid #29384d}.scroll{overflow-x:auto}.good{color:#25c58a}.bad{color:#ff6577}.pill{background:#26364e;padding:6px 10px;border-radius:20px}.flash{padding:10px;background:#26364e;border-radius:8px;margin:8px 0}@media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}body{padding:9px}}</style></head><body><main>
 <header><h1>⚡ Kripto AI Trader</h1><small>Binance Spot · Türkçe mobil panel</small><p><span class="pill">{{'BOT ÇALIŞIYOR' if bot_enabled else 'BOT DURDURULDU'}}</span> <span class="pill">{{'GERÇEK' if state.mode=='live' else 'SANAL'}}</span></p></header>
-<section class="card" id="binance-account-panel"><h3>🔐 Binance hesap bağlantısı</h3><p>Bağlantı durumu: <span class="pill" id="binance-connection-status">Henüz kontrol edilmedi</span></p><p class="muted">Hesabını güvenli şekilde bağlamak için API anahtarlarını bu ekrana yazmıyoruz. Anahtarlar yalnızca Render sunucu ortamında saklanır.</p><ol><li>Binance’te yalnızca <b>okuma (Read Only)</b> yetkili bir API anahtarı oluştur.</li><li>Alım-satım, para çekme, transfer ve vadeli işlem izinlerini kapalı bırak.</li><li>Render ortam değişkenlerine şu iki değeri ekle: <code>BINANCE_API_KEY</code> ve <code>BINANCE_API_SECRET</code>.</li><li>Kaydettikten sonra Render’da yeni sürümün yayına alınmasını bekle ve aşağıdaki testi çalıştır.</li></ol><p><a href="https://dashboard.render.com/web/srv-dc97cbom7kps73fjvbig/env" style="color:#6ba8ff">Render güvenli ortam değişkenlerini aç</a></p><button type="button" id="binance-test-button">Bağlantıyı test et</button><p id="binance-account-details" class="muted">Henüz Binance API anahtarı tanımlanmamış olabilir.</p><small class="muted">Bu panel yalnızca hesap bağlantısını ve bakiyeyi okur. Gerçek emir gönderimi kapalıdır.</small></section>
+<section class="card" id="binance-account-panel"><h3>🔐 Borsa hesabı bağlantısı</h3>
+<p class="muted">Bağlamak istediğin borsayı seç. Her borsanın API anahtarı ayrı saklanır; tarayıcıya veya bu ekrana gizli anahtar yazılmaz.</p>
+<label for="exchange-provider">Borsa seçimi</label>
+<select id="exchange-provider" style="display:block;padding:10px;margin:8px 0;background:#26364e;color:#fff;border:1px solid #52647d;border-radius:8px">
+<option value="global">Binance Global</option><option value="tr">Binance TR</option></select>
+<p>Bağlantı durumu: <span class="pill" id="binance-connection-status">Henüz kontrol edilmedi</span></p>
+<div id="exchange-help" class="muted"><p><b>Binance Global</b> için yalnızca okuma yetkili API anahtarı oluştur. Render ortam değişkenleri:</p><code>BINANCE_API_KEY</code> ve <code>BINANCE_API_SECRET</code></div>
+<p><a href="https://dashboard.render.com/web/srv-dc97cbom7kps73fjvbig/env" style="color:#6ba8ff">Render güvenli ortam değişkenlerini aç</a></p>
+<button type="button" id="binance-test-button">Seçili borsanın bağlantısını test et</button>
+<p id="binance-account-details" class="muted">Henüz bağlantı kontrol edilmedi.</p>
+<small class="muted">Bu panel yalnızca hesap bilgilerini okur. Gerçek emir gönderimi her iki borsa için de kapalıdır. Mevcut piyasa tarayıcısı şimdilik Binance Global piyasa verisini kullanmaya devam eder; TR piyasa taraması ayrı uyarlama ve test aşamasıdır.</small></section>
 {% with messages=get_flashed_messages() %}{% for m in messages %}<div class="flash">{{m}}</div>{% endfor %}{% endwith %}
 <div class="grid"><section class="card"><small>Sanal bakiye</small><div class="metric">${{'%.2f'|format(balance)}}</div></section><section class="card"><small>Kapanan işlem</small><div class="metric">{{stats.total or 0}}</div></section><section class="card"><small>Gerçekleşen K/Z</small><div class="metric">${{'%.2f'|format(stats.pnl or 0)}}</div></section><section class="card"><small>Açık pozisyon</small><div class="metric">{{positions|length}}</div></section></div>
 <section class="card"><h3>Bot kontrolü</h3><form method="post" action="/control"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><button name="action" value="start">Başlat</button><button class="stop" name="action" value="stop">Durdur</button></form><form method="post" action="/scan"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><button>Şimdi tara</button></form><p class="muted">Durum: {{state.market_status}} · Son tarama: {{state.last_scan or 'Henüz yok'}}</p>{% if state.scan_error %}<p class="bad">{{state.scan_error}}</p>{% endif %}<p class="muted">Gerçek işlem seçeneği sunucu tarafında kapalı tutulur.</p></section>
@@ -177,28 +187,46 @@
   const button=document.getElementById("binance-test-button");
   const status=document.getElementById("binance-connection-status");
   const details=document.getElementById("binance-account-details");
-  if(!button) return;
+  const provider=document.getElementById("exchange-provider");
+  const help=document.getElementById("exchange-help");
+  if(!button || !provider) return;
+  function updateHelp(){
+    if(provider.value==="tr"){
+      help.innerHTML="<p><b>Binance TR</b> için yalnızca hesap bilgisi okuma izni olan API anahtarı kullan. Render ortam değişkenleri:</p><code>BINANCE_TR_API_KEY</code> ve <code>BINANCE_TR_API_SECRET</code><p>Resmî API: <a style='color:#6ba8ff' href='https://www.binance.tr/apidocs/' target='_blank' rel='noopener'>Binance TR API belgeleri</a></p>";
+    } else {
+      help.innerHTML="<p><b>Binance Global</b> için yalnızca okuma yetkili API anahtarı oluştur. Render ortam değişkenleri:</p><code>BINANCE_API_KEY</code> ve <code>BINANCE_API_SECRET</code>";
+    }
+    status.textContent="Henüz kontrol edilmedi";
+    details.textContent="Seçili borsa için bağlantı testi bekleniyor.";
+  }
+  provider.addEventListener("change",updateHelp);
   button.addEventListener("click",async function(){
+    const isTr=provider.value==="tr";
+    const responsePath=isTr?"/api/binance-tr/account":"/api/binance/account";
     button.disabled=true; button.textContent="Bağlantı kontrol ediliyor…";
     status.textContent="Kontrol ediliyor"; status.className="pill";
-    details.textContent="Binance hesabından salt-okunur bakiye bilgisi isteniyor.";
+    details.textContent="Seçili borsadan salt-okunur hesap bilgisi isteniyor.";
     try {
-      const response=await fetch("/api/binance/account",{cache:"no-store"});
+      const response=await fetch(responsePath,{cache:"no-store"});
       const data=await response.json();
       if(response.ok && data.ok){
         status.textContent="Bağlandı · Salt okunur"; status.className="pill good";
-        details.textContent="USDT kullanılabilir: "+Number(data.usdt_free).toFixed(4)+" · Kilitli: "+Number(data.usdt_used).toFixed(4)+" · Toplam: "+Number(data.usdt_total).toFixed(4)+" USDT. Gerçek emirler: kapalı.";
+        let summary="USDT kullanılabilir: "+Number(data.usdt_free).toFixed(4)+" · Kilitli: "+Number(data.usdt_used).toFixed(4)+" · Toplam: "+Number(data.usdt_total).toFixed(4)+" USDT.";
+        if(isTr) summary+=" TRY kullanılabilir: "+Number(data.try_free).toFixed(2)+" · Toplam: "+Number(data.try_total).toFixed(2)+" TRY.";
+        details.textContent=summary+" Gerçek emirler: kapalı.";
       } else if(response.status===409){
         status.textContent="API anahtarı bekleniyor"; status.className="pill";
-        details.textContent="Önce Render ortam değişkenlerine BINANCE_API_KEY ve BINANCE_API_SECRET ekle; ardından servisi yeniden dağıt.";
+        details.textContent=isTr
+          ?"Render ortam değişkenlerine BINANCE_TR_API_KEY ve BINANCE_TR_API_SECRET ekle; ardından servisi yeniden dağıt."
+          :"Render ortam değişkenlerine BINANCE_API_KEY ve BINANCE_API_SECRET ekle; ardından servisi yeniden dağıt.";
       } else {
         status.textContent="Bağlantı doğrulanamadı"; status.className="pill bad";
-        details.textContent=data.message || "API izinlerini ve Binance bağlantısını kontrol et.";
+        details.textContent=data.message || "API izinlerini ve bağlantıyı kontrol et.";
       }
     } catch(e){
       status.textContent="Bağlantı hatası"; status.className="pill bad";
       details.textContent="Sunucu yanıt vermedi. Biraz sonra tekrar dene.";
-    } finally { button.disabled=false; button.textContent="Bağlantıyı test et"; }
+    } finally { button.disabled=false; button.textContent="Seçili borsanın bağlantısını test et"; }
   });
 })();
 </script><script>if ("serviceWorker" in navigator) { window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {})); }</script></main></body></html>
