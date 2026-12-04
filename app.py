@@ -301,13 +301,18 @@ def get_binance_tr_symbols():
         raise RuntimeError("Binance TR sembol listesi alınamadı")
     data = payload.get("data") or {}
     items = data.get("list") or []
-    symbols = [
-        item for item in items
-        if int(item.get("type", 0) or 0) == 1
-        and item.get("spotTradingEnable", 1) == 1
-        and item.get("quoteAsset") == "USDT"
-        and item.get("baseAsset") and item.get("symbol")
-    ]
+    symbols = []
+    for item in items:
+        enabled = item.get("spotTradingEnable", True)
+        enabled = enabled is True or str(enabled).lower() in ("1", "true")
+        quote = str(item.get("quoteAsset") or "").upper()
+        if (int(item.get("type", 0) or 0) == 1 and enabled
+                and quote in ("TRY", "USDT")
+                and item.get("baseAsset") and item.get("symbol")):
+            symbols.append(item)
+    # Binance TR spot pairs are commonly TRY-quoted; keep both supported quote assets.
+    symbols.sort(key=lambda item: (0 if str(item.get("quoteAsset", "")).upper() == "TRY" else 1,
+                                   str(item.get("symbol", ""))))
     with tr_symbols_lock:
         tr_symbols_cache["symbols"] = symbols
         tr_symbols_cache["ts"] = time.monotonic()
@@ -334,6 +339,8 @@ def scan_binance_tr_market():
     try:
         markets = get_binance_tr_symbols()
         # Bound REST load on the free web instance; every selected pair is verified as TR-listed.
+        if not markets:
+            raise RuntimeError("Binance TR'de taranabilecek aktif TRY/USDT spot paritesi bulunamadı")
         selected = markets[:12]
         results = []
         for market in selected:
