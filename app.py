@@ -13,6 +13,8 @@ APP_SECRET = os.getenv("APP_SECRET", "change-this-secret")
 DB_PATH = os.getenv("DB_PATH", "trader.db")
 DATABASE_URL = os.getenv("DATABASE_URL", "").replace("postgres://", "postgresql://", 1)
 SCAN_INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "300")))
+FAST_SCAN_INTERVAL = max(15, int(os.getenv("FAST_SCAN_INTERVAL_SECONDS", "30")))
+POSITION_CHECK_INTERVAL = max(5, int(os.getenv("POSITION_CHECK_INTERVAL_SECONDS", "10")))
 MAX_POSITIONS = int(os.getenv("MAX_POSITIONS", "3"))
 RISK_PER_TRADE = float(os.getenv("RISK_PER_TRADE", "0.01"))
 MAX_DAILY_LOSS = float(os.getenv("MAX_DAILY_LOSS", "0.03"))
@@ -40,7 +42,7 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("kripto-ai-trader")
 
 state = {"running": False, "mode": "paper", "last_scan": None, "market_status": "Hazır",
-         "signals": [], "scan_error": None, "thread_started": False}
+         "signals": [], "fast_signals": [], "last_fast_scan": None, "fast_scan_error": None, "scan_error": None, "thread_started": False}
 lock = threading.RLock()
 
 class PostgresCompat:
@@ -215,6 +217,73 @@ def scan_market():
             state["market_status"] = "Veri bağlantısı hatası"
         raise
 
+
+def fast_scan_market():
+    """Fast 1-minute momentum/volume radar; informational only, never opens trades."""
+    try:
+        tickers = public_get("/api/v3/ticker/24hr")
+        eligible = [t for t in tickers if t["symbol"].endswith("USDT")
+                    and not any(q in t["symbol"] for q in ("UPUSDT","DOWNUSDT","BULLUSDT","BEARUSDT"))
+                    and float(t.get("quoteVolume", 0)) > 2_000_000]
+        eligible.sort(key=lambda t: float(t.get("quoteVolume", 0)), reverse=True)
+        results = []
+        for ticker in eligible[:12]:
+            symbol = ticker["symbol"]
+            try:
+                candles = get_klines(symbol, "1m", 35)
+                # Ignore the still-forming candle to avoid unstable readings.
+                closed = candles[:-1]
+                if len(closed) < 25:
+                    continue
+                x = indicators(closed)
+                closes = [float(k[4]) for k in closed]
+                volumes = [float(k[5]) for k in closed]
+                change_5m = (closes[-1] / closes[-6] - 1) * 100
+                baseline = sum(volumes[-25:-5]) / 20
+                volume_ratio = (sum(volumes[-5:]) / (baseline * 5)) if baseline else 0
+                score, reasons = 0, []
+                if x["ema9"] > x["ema21"]:
+                    score += 25; reasons.append("1 dk EMA momentumu pozitif")
+                if 45 <= x["rsi"] <= 72:
+                    score += 20; reasons.append("RSI uygun bölgede")
+                if volume_ratio >= 1.5:
+                    score += 25; reasons.append("Son 5 dk hacmi belirgin arttı")
+                elif volume_ratio >= 1.2:
+                    score += 12; reasons.append("Hacim yükseliyor")
+                if change_5m >= 0.4:
+                    score += 20; reasons.append("5 dk fiyat momentumu pozitif")
+                elif change_5m >= 0.15:
+                    score += 10; reasons.append("Fiyat hareketi hızlanıyor")
+                if x["price"] > x["ema9"]:
+                    score += 10; reasons.append("Fiyat kısa EMA üzerinde")
+                if x["rsi"] > 78:
+                    score -= 20; reasons.append("Aşırı alım riski")
+                if change_5m <= -1.5:
+                    score -= 30; reasons.append("Kısa vadeli düşüş filtresi")
+                results.append({
+                    "symbol": symbol, "price": x["price"],
+                    "score": max(0, min(100, score)),
+                    "rsi": round(x["rsi"], 1),
+                    "volume_ratio": round(volume_ratio, 2),
+                    "change_5m": round(change_5m, 2),
+                    "trend": "Yükseliş" if x["ema9"] > x["ema21"] else "Zayıf",
+                    "reasons": reasons
+                })
+                time.sleep(0.05)
+            except Exception as e:
+                log.warning("Hızlı tarama atlandı %s: %s", symbol, e)
+        results.sort(key=lambda item: item["score"], reverse=True)
+        with lock:
+            state["fast_signals"] = results[:10]
+            state["last_fast_scan"] = now()
+            state["fast_scan_error"] = None
+        return results
+    except Exception as e:
+        with lock:
+            state["fast_scan_error"] = str(e)
+        log.warning("Hızlı fırsat taraması başarısız: %s", e)
+        return []
+
 def exchange():
     if not ccxt: raise RuntimeError("ccxt paketi kurulu değil")
     if not API_KEY or not API_SECRET: raise RuntimeError("Binance API anahtarları tanımlı değil")
@@ -305,18 +374,35 @@ def manage_positions():
         except Exception as e: log.exception("Pozisyon yönetimi hatası: %s",e)
 
 def worker():
+    # Separate clocks keep the slower trend scan independent from the fast radar.
+    next_main_scan = 0
+    next_fast_scan = 0
+    next_position_check = 0
     while True:
-        try:
-            # Always manage existing positions, even after the user stops new entries.
-            results = scan_market()
-            manage_positions()
-            if setting("bot_enabled","0") == "1":
-                for s in results[:15]:
-                    open_paper_trade(s)
-            time.sleep(SCAN_INTERVAL)
-        except Exception as e:
-            log.exception("Döngü hatası: %s",e)
-            time.sleep(30)
+        current = time.monotonic()
+        if current >= next_main_scan:
+            try:
+                results = scan_market()
+                if setting("bot_enabled", "0") == "1":
+                    for signal in results[:15]:
+                        open_paper_trade(signal)
+            except Exception:
+                log.exception("Ana piyasa taraması başarısız")
+            next_main_scan = time.monotonic() + SCAN_INTERVAL
+        if current >= next_fast_scan:
+            try:
+                fast_scan_market()
+            except Exception:
+                log.exception("Hızlı fırsat taraması döngüsü başarısız")
+            next_fast_scan = time.monotonic() + FAST_SCAN_INTERVAL
+        if current >= next_position_check:
+            try:
+                # Stop/target monitoring continues even when new entries are stopped.
+                manage_positions()
+            except Exception:
+                log.exception("Pozisyon kontrolü başarısız")
+            next_position_check = time.monotonic() + POSITION_CHECK_INTERVAL
+        time.sleep(1)
 
 def ensure_worker():
     if not state["thread_started"]:
