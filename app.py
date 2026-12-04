@@ -15,7 +15,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "").replace("postgres://", "postgresql:
 SCAN_INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "300")))
 FAST_SCAN_INTERVAL = max(15, int(os.getenv("FAST_SCAN_INTERVAL_SECONDS", "30")))
 POSITION_CHECK_INTERVAL = max(15, int(os.getenv("POSITION_CHECK_INTERVAL_SECONDS", "15")))
-MAX_POSITIONS = int(os.getenv("MAX_POSITIONS", "3"))
+MAX_POSITIONS = min(10, max(1, int(os.getenv("MAX_POSITIONS", "3"))))
 RISK_PER_TRADE = min(0.02, max(0.0025, float(os.getenv("RISK_PER_TRADE", "0.01"))))
 MAX_DAILY_LOSS = min(0.10, max(0.01, float(os.getenv("MAX_DAILY_LOSS", "0.03"))))
 PAPER_START_BALANCE = max(100.0, float(os.getenv("PAPER_START_BALANCE", "1000")))
@@ -611,6 +611,12 @@ def api_positions():
         item["unrealized_pct"] = ((current/entry)-1)*100 if entry else 0
         item["effective_stop"] = max(float(item["stop"]),float(item.get("trailing_stop") or 0))
         item["price_updated_at"] = mark.get("updated_at")
+        updated = mark.get("updated_at")
+        try:
+            age = (datetime.now(timezone.utc)-datetime.fromisoformat(updated.replace("Z","+00:00"))).total_seconds() if updated else 999999
+        except Exception:
+            age = 999999
+        item["price_stale"] = age > 30
         result.append(item)
     return jsonify(result)
 
