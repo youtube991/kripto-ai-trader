@@ -11,6 +11,7 @@ except Exception:
 
 APP_SECRET = os.getenv("APP_SECRET", "change-this-secret")
 DB_PATH = os.getenv("DB_PATH", "trader.db")
+DATABASE_URL = os.getenv("DATABASE_URL", "").replace("postgres://", "postgresql://", 1)
 SCAN_INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "300")))
 MAX_POSITIONS = int(os.getenv("MAX_POSITIONS", "3"))
 RISK_PER_TRADE = float(os.getenv("RISK_PER_TRADE", "0.01"))
@@ -42,25 +43,78 @@ state = {"running": False, "mode": "paper", "last_scan": None, "market_status": 
          "signals": [], "scan_error": None, "thread_started": False}
 lock = threading.RLock()
 
+class PostgresCompat:
+    def __init__(self):
+        import psycopg
+        from psycopg.rows import dict_row
+        self.con = psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=15)
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None: self.con.commit()
+            else: self.con.rollback()
+        finally:
+            self.con.close()
+    def execute(self, sql, params=()):
+        return self.con.execute(sql.replace("?", "%s"), params)
+
 def db():
+    if DATABASE_URL:
+        return PostgresCompat()
     con = sqlite3.connect(DB_PATH, timeout=20)
     con.row_factory = sqlite3.Row
     return con
 
 def init_db():
-    with db() as c:
-        c.execute("""CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
-        c.execute("""CREATE TABLE IF NOT EXISTS trades (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, side TEXT NOT NULL,
-            entry REAL NOT NULL, exit REAL, amount REAL NOT NULL, stop REAL, target REAL,
-            pnl REAL DEFAULT 0, status TEXT NOT NULL, mode TEXT NOT NULL,
-            opened_at TEXT NOT NULL, closed_at TEXT, reason TEXT)""")
-        c.execute("""CREATE TABLE IF NOT EXISTS equity (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, balance REAL NOT NULL)""")
-        if not c.execute("SELECT 1 FROM settings WHERE key='paper_balance'").fetchone():
-            c.execute("INSERT INTO settings(key,value) VALUES('paper_balance',?)", (str(PAPER_START_BALANCE),))
-        if not c.execute("SELECT 1 FROM settings WHERE key='bot_enabled'").fetchone():
-            c.execute("INSERT INTO settings(key,value) VALUES('bot_enabled','0')")
+    if DATABASE_URL:
+        with db() as c:
+            c.execute("""CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS trades (
+                id BIGSERIAL PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL,
+                entry DOUBLE PRECISION NOT NULL, exit DOUBLE PRECISION, amount DOUBLE PRECISION NOT NULL,
+                stop DOUBLE PRECISION, target DOUBLE PRECISION, pnl DOUBLE PRECISION DEFAULT 0,
+                status TEXT NOT NULL, mode TEXT NOT NULL, opened_at TEXT NOT NULL, closed_at TEXT, reason TEXT)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS equity (
+                id BIGSERIAL PRIMARY KEY, ts TEXT NOT NULL, balance DOUBLE PRECISION NOT NULL)""")
+        # Migrate any SQLite history still present on the service's local disk.
+        if os.path.exists(DB_PATH):
+            try:
+                src = sqlite3.connect(DB_PATH, timeout=10)
+                src.row_factory = sqlite3.Row
+                tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                with db() as dst:
+                    if "settings" in tables:
+                        for row in src.execute("SELECT key,value FROM settings"):
+                            dst.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING", (row["key"], row["value"]))
+                    if "trades" in tables:
+                        for row in src.execute("SELECT * FROM trades"):
+                            dst.execute("""INSERT INTO trades(id,symbol,side,entry,exit,amount,stop,target,pnl,status,mode,opened_at,closed_at,reason)
+                                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING""",
+                                tuple(row[k] for k in ("id","symbol","side","entry","exit","amount","stop","target","pnl","status","mode","opened_at","closed_at","reason")))
+                    if "equity" in tables:
+                        for row in src.execute("SELECT * FROM equity"):
+                            dst.execute("INSERT INTO equity(id,ts,balance) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", (row["id"],row["ts"],row["balance"]))
+                    dst.execute("SELECT setval(pg_get_serial_sequence('trades','id'), GREATEST(COALESCE((SELECT MAX(id) FROM trades),1),1), true)")
+                    dst.execute("SELECT setval(pg_get_serial_sequence('equity','id'), GREATEST(COALESCE((SELECT MAX(id) FROM equity),1),1), true)")
+                src.close()
+                log.info("SQLite geçmişi PostgreSQL'e aktarıldı (varsa).")
+            except Exception:
+                log.exception("SQLite geçmişi aktarılırken hata oluştu.")
+    else:
+        with db() as c:
+            c.execute("""CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS trades (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, side TEXT NOT NULL,
+                entry REAL NOT NULL, exit REAL, amount REAL NOT NULL, stop REAL, target REAL,
+                pnl REAL DEFAULT 0, status TEXT NOT NULL, mode TEXT NOT NULL,
+                opened_at TEXT NOT NULL, closed_at TEXT, reason TEXT)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS equity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, balance REAL NOT NULL)""")
+    if not setting("paper_balance"):
+        set_setting("paper_balance", str(PAPER_START_BALANCE))
+    if not setting("bot_enabled"):
+        set_setting("bot_enabled", "0")
 
 def setting(key, default=None):
     with db() as c:
