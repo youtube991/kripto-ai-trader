@@ -1,0 +1,51 @@
+<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101827"><title>Kripto AI Trader</title>
+<style>
+:root{--bg:#0b1220;--panel:#131e30;--muted:#9aa9bd;--txt:#edf3fb;--green:#25c58a;--red:#ff6577;--blue:#6ba8ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px system-ui,-apple-system,Segoe UI,sans-serif}
+header{padding:18px max(16px,calc((100% - 1100px)/2));background:#101a2b;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:20px;margin:0}small,.muted{color:var(--muted)}main{max-width:1100px;margin:auto;padding:16px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{background:var(--panel);border:1px solid #26354b;border-radius:14px;padding:15px;margin-bottom:12px}
+.metric{font-size:24px;font-weight:750;margin-top:5px}.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+button{border:0;border-radius:9px;padding:11px 14px;font-weight:700;cursor:pointer;background:var(--blue);color:#08111f}
+button.secondary{background:#26364e;color:var(--txt)}button.stop{background:#572a39;color:#ffdce2}
+.pill{border-radius:99px;padding:5px 9px;font-size:12px;background:#26364e}.good{color:var(--green)}.bad{color:var(--red)}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:10px 7px;border-bottom:1px solid #29384d;white-space:nowrap}th{color:var(--muted)}
+.tablewrap{overflow-x:auto}.signal{display:grid;grid-template-columns:1.1fr .7fr .5fr .5fr 1.5fr;gap:8px;padding:10px 0;border-bottom:1px solid #29384d;align-items:center;font-size:13px}
+.flash{background:#283a50;padding:10px;border-radius:9px;margin:10px 0}.actions{display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:700px){.grid{grid-template-columns:repeat(2,1fr)}.signal{grid-template-columns:1fr .6fr .6fr}.signal span:nth-child(4),.signal span:nth-child(5){display:none}main{padding:12px}.metric{font-size:21px}}
+</style></head><body>
+<header><div><h1>⚡ Kripto AI Trader</h1><small>Binance Spot · Türkçe kontrol paneli</small></div>
+<div class="row"><span class="pill">{{'BOT ÇALIŞIYOR' if bot_enabled else 'BOT DURDURULDU'}}</span><span class="pill">{{'GERÇEK' if state.mode=='live' else 'SANAL'}}</span></div></header>
+<main>
+{% with messages=get_flashed_messages() %}{% if messages %}{% for m in messages %}<div class="flash">{{m}}</div>{% endfor %}{% endif %}{% endwith %}
+<div class="grid">
+<div class="card"><small>Sanal bakiye</small><div class="metric">${{'%.2f'|format(balance)}}</div></div>
+<div class="card"><small>Kapanan işlem</small><div class="metric">{{stats.total or 0}}</div></div>
+<div class="card"><small>Gerçekleşen K/Z</small><div class="metric {{'good' if (stats.pnl or 0)>=0 else 'bad'}}">${{'%.2f'|format(stats.pnl or 0)}}</div></div>
+<div class="card"><small>Açık pozisyon</small><div class="metric">{{positions|length}}</div></div>
+</div>
+<div class="card">
+<div class="row"><div><b>Bot kontrolü</b><br><small>Tarama aralığı: sunucu ayarına göre 5 dakika</small></div>
+<div class="actions">
+<form method="post" action="/control"><input type="hidden" name="action" value="start"><button>Başlat</button></form>
+<form method="post" action="/control"><input type="hidden" name="action" value="stop"><button class="stop">Durdur</button></form>
+<form method="post" action="/scan"><button class="secondary">Şimdi tara</button></form>
+</div></div>
+<div class="row" style="margin-top:14px"><small>Mod seçimi</small>
+<form method="post" action="/control" class="actions"><input type="hidden" name="action" value="mode">
+<button class="secondary" name="mode" value="paper">Sanal işlem</button>
+<button class="secondary" name="mode" value="live" {% if not live_allowed %}disabled title="Sunucu izinleri/API anahtarları eksik"{% endif %}>Gerçek işlem</button></form></div>
+<p class="muted">Durum: {{state.market_status}} · Son tarama: {{state.last_scan or 'Henüz yok'}}</p>
+{% if state.scan_error %}<p class="bad">Veri hatası: {{state.scan_error}}</p>{% endif %}
+</div>
+<div class="card"><div class="row"><b>Akıllı coin tarayıcı</b><small>Skor 0–100 · Yatırım tavsiyesi değildir</small></div>
+<div class="signal" style="color:var(--muted)"><span>Coin</span><span>Skor</span><span>RSI</span><span>Trend</span><span>Analiz</span></div>
+{% for s in state.signals %}<div class="signal"><b>{{s.symbol}}</b><span class="{{'good' if s.score>=70 else ''}}">{{s.score}}/100</span><span>{{s.rsi}}</span><span>{{s.trend}}</span><span>{{' · '.join(s.reasons[:2])}}</span></div>{% else %}<p class="muted">İlk piyasa taraması bekleniyor. Birkaç dakika sürebilir.</p>{% endfor %}
+</div>
+<div class="card"><b>Açık pozisyonlar</b><div class="tablewrap"><table><tr><th>Coin</th><th>Giriş</th><th>Miktar</th><th>Stop</th><th>Hedef</th><th>Mod</th></tr>
+{% for t in positions %}<tr><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.5f'|format(t.amount)}}</td><td>{{'%.6f'|format(t.stop)}}</td><td>{{'%.6f'|format(t.target)}}</td><td>{{t.mode}}</td></tr>{% else %}<tr><td colspan="6" class="muted">Açık pozisyon yok.</td></tr>{% endfor %}</table></div></div>
+<div class="card"><b>İşlem geçmişi</b><div class="tablewrap"><table><tr><th>Tarih</th><th>Coin</th><th>Giriş</th><th>Çıkış</th><th>K/Z</th><th>Durum</th><th>Neden</th></tr>
+{% for t in trades %}<tr><td>{{t.opened_at[:16]}}</td><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.exit) if t.exit else '-'}}</td><td class="{{'good' if t.pnl>=0 else 'bad'}}">{{'%.3f'|format(t.pnl)}}</td><td>{{t.status}}</td><td>{{t.reason or '-'}}</td></tr>{% else %}<tr><td colspan="7" class="muted">Henüz işlem yok.</td></tr>{% endfor %}</table></div></div>
+<p class="muted" style="font-size:12px">Güvenlik: Gerçek işlem varsayılan olarak kapalıdır. API anahtarlarında para çekme izni vermeyin. Piyasa emirleri kayma ve ücret içerir. Botu önce sanal modda test edin.</p>
+</main></body></html>

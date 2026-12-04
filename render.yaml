@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: kripto-ai-trader
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: APP_SECRET
+        generateValue: true
+      - key: DASHBOARD_PASSWORD
+        generateValue: true
+      - key: ALLOW_LIVE_TRADING
+        value: "false"
+      - key: SCAN_INTERVAL_SECONDS
+        value: "300"
+      - key: PAPER_START_BALANCE
+        value: "1000"
