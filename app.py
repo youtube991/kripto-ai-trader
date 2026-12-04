@@ -176,7 +176,15 @@ def get_24h_tickers():
     with ticker_24h_cache_lock:
         if ticker_24h_cache["data"] and current - ticker_24h_cache["ts"] < 120:
             return ticker_24h_cache["data"]
-    data = public_get("/api/v3/ticker/24hr")
+    try:
+        data = public_get("/api/v3/ticker/24hr")
+    except Exception:
+        # During a Binance ban/outage, keep the last good snapshot available for display.
+        with ticker_24h_cache_lock:
+            if ticker_24h_cache["data"]:
+                log.warning("24h ticker güncel değil; son başarılı önbellek kullanılıyor.")
+                return ticker_24h_cache["data"]
+        raise
     with ticker_24h_cache_lock:
         ticker_24h_cache["data"] = data
         ticker_24h_cache["ts"] = time.monotonic()
@@ -196,13 +204,23 @@ def public_get(path, params=None):
     response = requests.get(BASE_URL + path, params=params, timeout=15)
     if response.status_code in (418, 429):
         retry_after = response.headers.get("Retry-After")
-        try:
-            delay = max(30, min(300, int(float(retry_after)))) if retry_after else 60
-        except (TypeError, ValueError):
-            delay = 60
+        delay = None
+        if retry_after:
+            try:
+                delay = max(1, int(float(retry_after)))
+            except (TypeError, ValueError):
+                try:
+                    from email.utils import parsedate_to_datetime
+                    retry_at = parsedate_to_datetime(retry_after)
+                    delay = max(1, int((retry_at - datetime.now(timezone.utc)).total_seconds()))
+                except Exception:
+                    delay = None
+        # 418 bans may exceed five minutes. Never retry before Retry-After expires.
+        if delay is None:
+            delay = 900 if response.status_code == 418 else 60
         with public_api_lock:
-            public_api_backoff_until = time.monotonic() + delay
-        log.warning("Binance hız sınırı (%s); %s saniye bekleme uygulanıyor.", response.status_code, delay)
+            public_api_backoff_until = max(public_api_backoff_until, time.monotonic() + delay)
+        log.warning("Binance hız sınırı (%s); istekler %s saniye durduruldu.", response.status_code, delay)
         response.raise_for_status()
     response.raise_for_status()
     return response.json()
@@ -299,7 +317,8 @@ def scan_market():
 def fast_scan_market():
     """Fast 1-minute momentum/volume radar; informational only, never opens trades."""
     try:
-        tickers = public_get("/api/v3/ticker/24hr")
+        # Reuse the shared 24h snapshot; never issue a second heavyweight ticker request.
+        tickers = get_24h_tickers()
         eligible = [t for t in tickers if t["symbol"].endswith("USDT")
                     and not any(q in t["symbol"] for q in ("UPUSDT","DOWNUSDT","BULLUSDT","BEARUSDT"))
                     and float(t.get("quoteVolume", 0)) > 2_000_000]
@@ -374,12 +393,21 @@ def current_price(symbol):
         cached = price_cache.get("ticker_prices", {})
         if now_mono-price_cache.get("ticker_ts",0) < 5 and symbol in cached:
             return float(cached[symbol])
-    # One public ticker snapshot serves every open position instead of one request per coin.
-    tickers = public_get("/api/v3/ticker/price")
-    prices = {item["symbol"]:float(item["price"]) for item in tickers if item.get("symbol") and item.get("price")}
-    with lock:
-        price_cache["ticker_prices"] = prices
-        price_cache["ticker_ts"] = time.monotonic()
+    # One all-symbol snapshot serves every open position; permit a short stale fallback.
+    try:
+        tickers = public_get("/api/v3/ticker/price")
+        prices = {item["symbol"]:float(item["price"]) for item in tickers
+                  if item.get("symbol") and item.get("price")}
+        with lock:
+            price_cache["ticker_prices"] = prices
+            price_cache["ticker_ts"] = time.monotonic()
+    except Exception:
+        with lock:
+            prices = price_cache.get("ticker_prices", {})
+            cached_at = price_cache.get("ticker_ts", 0)
+        if not prices or time.monotonic() - cached_at > 120:
+            raise
+        log.warning("Fiyat verisi kesik; 120 sn içindeki son önbellek kullanılıyor.")
     if symbol not in prices:
         raise RuntimeError("Binance spot fiyatı bulunamadı: "+symbol)
     return float(prices[symbol])
