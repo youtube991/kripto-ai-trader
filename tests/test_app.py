@@ -32,6 +32,15 @@ class AppSmokeTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 409)
 
+    def test_binance_tr_account_endpoint_fails_closed_without_keys(self):
+        trader.BINANCE_TR_API_KEY = ""
+        trader.BINANCE_TR_API_SECRET = ""
+        response = trader.app.test_client().get(
+            "/api/binance-tr/account",
+            headers={"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()},
+        )
+        self.assertEqual(response.status_code, 409)
+
     def test_indicators_include_atr(self):
         candles = []
         for i in range(70):
