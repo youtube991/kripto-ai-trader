@@ -636,9 +636,11 @@ def worker():
         if current >= next_main_scan:
             try:
                 results = scan_market()
-                if setting("bot_enabled", "0") == "1":
+                if setting("bot_enabled", "0") == "1" and setting("trade_exchange", "global") == "global":
                     for signal in results[:15]:
                         open_paper_trade(signal)
+                elif setting("bot_enabled", "0") == "1":
+                    log.info("Binance TR seçili: TR uyumlu sanal pozisyon yöneticisi doğrulanana kadar otomatik işlem açılmıyor.")
             except Exception:
                 log.exception("Ana piyasa taraması başarısız")
             next_main_scan = time.monotonic() + SCAN_INTERVAL
