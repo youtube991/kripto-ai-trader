@@ -1,7 +1,7 @@
 import os, time, threading, sqlite3, logging, secrets, json
 from datetime import datetime, timezone
 from functools import wraps
-from flask import Flask, jsonify, request, render_template, redirect, url_for, session, flash
+from flask import Flask, jsonify, request, render_template, redirect, url_for, session, flash, Response
 import requests
 
 try:
@@ -201,7 +201,11 @@ def scan_market():
             sym = t["symbol"]
             try:
                 k = get_klines(sym, "15m", 120)
-                results.append(score_market(sym, k))
+                # Only score completed candles; the live candle can repaint signals.
+                closed = k[:-1]
+                if len(closed) < 60:
+                    continue
+                results.append(score_market(sym, closed))
                 time.sleep(0.04)
             except Exception as e:
                 log.warning("Tarama atlandı %s: %s", sym, e)
@@ -406,9 +410,12 @@ def worker():
         time.sleep(1)
 
 def ensure_worker():
-    if not state["thread_started"]:
+    # Flask may serve simultaneous requests; start exactly one background worker.
+    with lock:
+        if state["thread_started"]:
+            return
         state["thread_started"] = True
-        threading.Thread(target=worker,daemon=True).start()
+    threading.Thread(target=worker, daemon=True, name="market-worker").start()
 
 @app.route("/")
 def index():
@@ -486,6 +493,54 @@ def api_status():
 def api_trades():
     with db() as c: rows=c.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 100").fetchall()
     return jsonify([dict(r) for r in rows])
+
+@app.get("/api/binance/account")
+def binance_account_readonly():
+    """Read-only account connectivity check; never submits an order."""
+    if not API_KEY or not API_SECRET:
+        return jsonify({"ok": False, "message": "Binance API anahtarları sunucu ortamına eklenmemiş."}), 409
+    try:
+        balance = exchange().fetch_balance()
+        usdt = balance.get("USDT") or {}
+        return jsonify({
+            "ok": True,
+            "exchange": "Binance Spot",
+            "permissions_test": "read",
+            "usdt_free": float(usdt.get("free") or 0),
+            "usdt_used": float(usdt.get("used") or 0),
+            "usdt_total": float(usdt.get("total") or 0),
+            "live_orders_enabled": bool(ALLOW_LIVE)
+        })
+    except Exception:
+        log.exception("Binance salt-okunur hesap kontrolü başarısız")
+        return jsonify({"ok": False, "message": "Binance bağlantısı doğrulanamadı. API izinlerini ve IP kısıtlamasını kontrol edin."}), 502
+
+@app.get("/manifest.webmanifest")
+def pwa_manifest():
+    return jsonify({
+        "name": "Kripto AI Trader",
+        "short_name": "Kripto Trader",
+        "lang": "tr",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#0b1220",
+        "theme_color": "#0b1220",
+        "icons": [{"src": "/app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}]
+    })
+
+@app.get("/app-icon.svg")
+def pwa_icon():
+    svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#0b1220"/><path d="M110 330 220 105l68 132 42-80 72 173h-78l-30-70-40 78-43-83-35 75z" fill="#6ba8ff"/><circle cx="365" cy="365" r="38" fill="#25c58a"/></svg>"""
+    return Response(svg, mimetype="image/svg+xml")
+
+@app.get("/sw.js")
+def service_worker():
+    js = """self.addEventListener('install', event => self.skipWaiting());
+self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+// Network-only: authenticated trading data is deliberately never cached on a device.
+self.addEventListener('fetch', event => { if (event.request.method !== 'GET') return; });"""
+    return Response(js, mimetype="application/javascript", headers={"Service-Worker-Allowed": "/"})
 
 @app.get("/health")
 def health(): return jsonify({"ok":True,"service":"Kripto AI Trader"})
