@@ -680,6 +680,7 @@ def index():
                             COALESCE(SUM(pnl),0) pnl FROM trades WHERE status='CLOSED'""").fetchone()
     return render_template("index.html", state=state, trades=trades, stats=stats,
                            balance=current_balance(), positions=open_positions(),
+                           trade_exchange=setting("trade_exchange", "global"),
                            bot_enabled=setting("bot_enabled","0")=="1",
                            live_allowed=ALLOW_LIVE and bool(API_KEY and API_SECRET))
 
