@@ -387,29 +387,38 @@ def exchange():
     return ccxt.binance({"apiKey":API_KEY, "secret":API_SECRET, "enableRateLimit":True,
                          "options":{"defaultType":"spot"}})
 
-def current_price(symbol):
+def get_all_spot_prices(max_age=30):
+    """Return a shared all-symbol price snapshot; never fan out one request per coin."""
     now_mono = time.monotonic()
     with lock:
-        cached = price_cache.get("ticker_prices", {})
-        if now_mono-price_cache.get("ticker_ts",0) < 5 and symbol in cached:
-            return float(cached[symbol])
-    # One all-symbol snapshot serves every open position; permit a short stale fallback.
+        prices = price_cache.get("ticker_prices", {})
+        cached_at = price_cache.get("ticker_ts", 0)
+        if prices and now_mono - cached_at < max_age:
+            return prices
     try:
         tickers = public_get("/api/v3/ticker/price")
-        prices = {item["symbol"]:float(item["price"]) for item in tickers
-                  if item.get("symbol") and item.get("price")}
+        fresh = {item["symbol"]: float(item["price"]) for item in tickers
+                 if item.get("symbol") and item.get("price")}
         with lock:
-            price_cache["ticker_prices"] = prices
+            price_cache["ticker_prices"] = fresh
             price_cache["ticker_ts"] = time.monotonic()
-    except Exception:
+            price_cache["ticker_updated_at"] = now()
+        return fresh
+    except Exception as exc:
         with lock:
-            prices = price_cache.get("ticker_prices", {})
-            cached_at = price_cache.get("ticker_ts", 0)
-        if not prices or time.monotonic() - cached_at > 120:
-            raise
-        log.warning("Fiyat verisi kesik; 120 sn içindeki son önbellek kullanılıyor.")
+            stale = dict(price_cache.get("ticker_prices", {}))
+            age = now_mono - price_cache.get("ticker_ts", 0)
+        if stale and age <= 600:
+            log.warning("Piyasa fiyatı geçici olarak eski önbellekten sunuluyor (%.0f sn).", age)
+            return stale
+        log.warning("Piyasa fiyatı geçici olarak alınamadı; uygulama çalışmaya devam ediyor: %s", exc)
+        return stale
+
+
+def current_price(symbol):
+    prices = get_all_spot_prices(max_age=5)
     if symbol not in prices:
-        raise RuntimeError("Binance spot fiyatı bulunamadı: "+symbol)
+        raise RuntimeError("Bu sembol için güncel/önbellek fiyatı henüz yok: " + symbol)
     return float(prices[symbol])
 
 def open_positions():
@@ -521,6 +530,10 @@ def manage_positions():
             age_hours = (datetime.now(timezone.utc)-opened).total_seconds()/3600
             if age_hours>=MAX_HOLD_HOURS and price<entry*1.005:
                 close_trade(trade,price,"Maksimum elde tutma süresi")
+        except RuntimeError as exc:
+            # Expected while market data is rate-limited; avoid traceback spam.
+            if "fiyat" not in str(exc).lower() and "hız sınırında" not in str(exc).lower():
+                log.warning("Pozisyon fiyatı geçici olarak kontrol edilemedi (%s): %s", trade["symbol"], exc)
         except Exception:
             log.exception("Pozisyon yönetimi hatası: %s",trade["symbol"])
 
@@ -604,33 +617,15 @@ def scan():
 
 @app.get("/api/prices")
 def api_prices():
-    # Browser polling is served from a short cache; request only the displayed symbols.
+    # Serve displayed coins from one shared ticker snapshot, not one request per coin.
     with lock:
-        symbols = [s["symbol"] for s in state["signals"][:20]]
-        if time.time() - price_cache["ts"] < 5 and price_cache["prices"]:
-            return jsonify({"prices": price_cache["prices"], "updated_at": price_cache["updated_at"]})
-    if not symbols:
-        return jsonify({"prices": {}, "updated_at": now()})
-    try:
-        prices = {}
-        for symbol in symbols:
-            try:
-                ticker = public_get("/api/v3/ticker/price", {"symbol":symbol})
-                prices[symbol] = float(ticker["price"])
-            except Exception as symbol_error:
-                log.info("Fiyat atlandı %s: %s",symbol,symbol_error)
-        updated = now()
-        with lock:
-            price_cache.update({"ts": time.time(), "prices": prices, "updated_at": updated})
-        return jsonify({"prices": prices, "updated_at": updated})
-    except Exception as e:
-        log.warning("Canlı fiyat güncellemesi başarısız: %s", e)
-        with lock:
-            cached = dict(price_cache["prices"])
-            updated = price_cache["updated_at"]
-        if cached:
-            return jsonify({"prices": cached, "updated_at": updated, "stale": True})
-        return jsonify({"prices": {}, "error": "Fiyat verisi şu anda alınamadı."}), 503
+        symbols = [s["symbol"] for s in state["signals"][:25]]
+    prices = get_all_spot_prices(max_age=15)
+    selected = {symbol: prices[symbol] for symbol in symbols if symbol in prices}
+    with lock:
+        updated = price_cache.get("ticker_updated_at") or price_cache.get("updated_at")
+        stale = time.monotonic() - price_cache.get("ticker_ts", 0) > 30
+    return jsonify({"prices": selected, "updated_at": updated or now(), "stale": stale})
 
 @app.get("/api/status")
 def api_status():
