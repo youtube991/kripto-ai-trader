@@ -9,12 +9,12 @@ try:
 except Exception:
     ccxt = None
 
-APP_SECRET = os.getenv("APP_SECRET", "change-this-secret")
+APP_SECRET = os.getenv("APP_SECRET") or secrets.token_urlsafe(48)
 DB_PATH = os.getenv("DB_PATH", "trader.db")
 DATABASE_URL = os.getenv("DATABASE_URL", "").replace("postgres://", "postgresql://", 1)
 SCAN_INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "300")))
 FAST_SCAN_INTERVAL = max(15, int(os.getenv("FAST_SCAN_INTERVAL_SECONDS", "30")))
-POSITION_CHECK_INTERVAL = max(5, int(os.getenv("POSITION_CHECK_INTERVAL_SECONDS", "15")))
+POSITION_CHECK_INTERVAL = max(15, int(os.getenv("POSITION_CHECK_INTERVAL_SECONDS", "15")))
 MAX_POSITIONS = int(os.getenv("MAX_POSITIONS", "3"))
 RISK_PER_TRADE = min(0.02, max(0.0025, float(os.getenv("RISK_PER_TRADE", "0.01"))))
 MAX_DAILY_LOSS = min(0.10, max(0.01, float(os.getenv("MAX_DAILY_LOSS", "0.03"))))
@@ -31,6 +31,25 @@ BASE_URL = os.getenv("BINANCE_MARKET_DATA_URL", "https://data-api.binance.vision
 
 app = Flask(__name__)
 app.secret_key = APP_SECRET
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True)
+
+@app.context_processor
+def inject_csrf_token():
+    def csrf_token():
+        token = session.get("_csrf_token")
+        if not token:
+            token = secrets.token_urlsafe(32)
+            session["_csrf_token"] = token
+        return token
+    return {"csrf_token": csrf_token}
+
+@app.before_request
+def csrf_protect():
+    if request.method == "POST":
+        expected = session.get("_csrf_token")
+        supplied = request.form.get("csrf_token", "")
+        if not expected or not supplied or not secrets.compare_digest(expected, supplied):
+            return ("İstek doğrulanamadı. Sayfayı yenileyip tekrar deneyin.", 400)
 
 @app.before_request
 def protect_dashboard():
