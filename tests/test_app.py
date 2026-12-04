@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+import base64
 
 os.environ.pop("DATABASE_URL", None)
 os.environ.setdefault("DASHBOARD_PASSWORD", "ci-test-password")
@@ -27,9 +28,9 @@ class AppSmokeTests(unittest.TestCase):
         trader.API_SECRET = ""
         response = trader.app.test_client().get(
             "/api/binance/account",
-            headers={"Authorization": "Basic dXNlcjpj aQ==" .replace(" ", "")},
+            headers={"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()},
         )
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.status_code, 409)
 
     def test_indicators_include_atr(self):
         candles = []
