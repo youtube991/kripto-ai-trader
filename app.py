@@ -476,9 +476,11 @@ def api_prices():
 
 @app.get("/api/status")
 def api_status():
-    return jsonify({"running":setting("bot_enabled","0")=="1","mode":state["mode"],
-                    "last_scan":state["last_scan"],"status":state["market_status"],
-                    "error":state["scan_error"],"signals":state["signals"][:15]})
+    with lock:
+        return jsonify({"running":setting("bot_enabled","0")=="1","mode":state["mode"],
+                        "last_scan":state["last_scan"],"last_fast_scan":state["last_fast_scan"],
+                        "status":state["market_status"],"error":state["scan_error"],
+                        "signals":state["signals"][:15],"fast_signals":state["fast_signals"]})
 
 @app.get("/api/trades")
 def api_trades():
