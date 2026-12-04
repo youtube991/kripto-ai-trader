@@ -12,6 +12,7 @@
 (function(){
   const status = document.getElementById("live-price-status");
   let socket = null, retryDelay = 2000;
+  const subscribed = new Set();
   function cellsFor(symbol) {
     return document.querySelectorAll('[data-live-symbol="' + symbol + '"]');
   }
@@ -37,6 +38,8 @@
     }
     socket.onopen = function() {
       retryDelay = 2000;
+      subscribed.clear();
+      subscribeNewSymbols();
       showStatus("● Canlı fiyat bağlantısı aktif", true);
     };
     socket.onmessage = function(event) {
@@ -57,11 +60,29 @@
       showStatus("Canlı fiyat bağlantısında sorun var; yeniden bağlanıyor", false);
     };
     socket.onclose = function() {
+      subscribed.clear();
       showStatus("Canlı bağlantı kesildi; yeniden bağlanıyor…", false);
       setTimeout(connect, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 30000);
     };
   }
+  function subscribeNewSymbols() {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    const fresh = Array.from(new Set(
+      Array.from(document.querySelectorAll("[data-live-symbol]"))
+        .map(cell => (cell.dataset.liveSymbol || "").toLowerCase())
+        .filter(symbol => symbol && !subscribed.has(symbol))
+    ));
+    if (!fresh.length) return;
+    socket.send(JSON.stringify({
+      method: "SUBSCRIBE",
+      params: fresh.map(symbol => symbol + "@ticker"),
+      id: Date.now()
+    }));
+    fresh.forEach(symbol => subscribed.add(symbol));
+  }
+  const observer = new MutationObserver(subscribeNewSymbols);
+  observer.observe(document.body, {childList:true, subtree:true});
   connect();
 })();
 </script><script>
