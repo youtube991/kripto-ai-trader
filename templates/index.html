@@ -1,6 +1,6 @@
-<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kripto AI Trader</title><style>
+<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b1220"><link rel="manifest" href="/manifest.webmanifest"><title>Kripto AI Trader</title><style>
 :root{color-scheme:dark}body{margin:0;background:#0b1220;color:#edf3fb;font:15px system-ui;padding:16px}main{max-width:1050px;margin:auto}header,.card{background:#131e30;border:1px solid #29384d;border-radius:14px;padding:16px;margin:12px 0}h1{font-size:22px;margin:0 0 6px}.muted,small{color:#9aa9bd}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.metric{font-size:22px;font-weight:700}button{padding:10px 14px;border:0;border-radius:8px;background:#6ba8ff;color:#08111f;font-weight:bold;margin:4px}button.stop{background:#572a39;color:#fff}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:9px;border-bottom:1px solid #29384d}.scroll{overflow-x:auto}.good{color:#25c58a}.bad{color:#ff6577}.pill{background:#26364e;padding:6px 10px;border-radius:20px}.flash{padding:10px;background:#26364e;border-radius:8px;margin:8px 0}@media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}body{padding:9px}}</style></head><body><main>
-<header><h1>⚡ Kripto AI Trader</h1><small>Binance Spot · Türkçe mobil panel</small><p><span class="pill">{{'BOT ÇALIŞIYOR' if bot_enabled else 'BOT DURDURULDU'}}</span> <span class="pill">{{'GERÇEK' if state.mode=='live' else 'SANAL'}}</span></p></header>
+<header><h1>⚡ Kripto AI Trader</h1><small>Binance Spot · Türkçe mobil panel · <a href="/api/binance/account" style="color:#6ba8ff">Salt-okunur hesap bağlantı testi</a></small><p><span class="pill">{{'BOT ÇALIŞIYOR' if bot_enabled else 'BOT DURDURULDU'}}</span> <span class="pill">{{'GERÇEK' if state.mode=='live' else 'SANAL'}}</span></p></header>
 {% with messages=get_flashed_messages() %}{% for m in messages %}<div class="flash">{{m}}</div>{% endfor %}{% endwith %}
 <div class="grid"><section class="card"><small>Sanal bakiye</small><div class="metric">${{'%.2f'|format(balance)}}</div></section><section class="card"><small>Kapanan işlem</small><div class="metric">{{stats.total or 0}}</div></section><section class="card"><small>Gerçekleşen K/Z</small><div class="metric">${{'%.2f'|format(stats.pnl or 0)}}</div></section><section class="card"><small>Açık pozisyon</small><div class="metric">{{positions|length}}</div></section></div>
 <section class="card"><h3>Bot kontrolü</h3><form method="post" action="/control"><button name="action" value="start">Başlat</button><button class="stop" name="action" value="stop">Durdur</button></form><form method="post" action="/scan"><button>Şimdi tara</button></form><p class="muted">Durum: {{state.market_status}} · Son tarama: {{state.last_scan or 'Henüz yok'}}</p>{% if state.scan_error %}<p class="bad">{{state.scan_error}}</p>{% endif %}<p class="muted">Gerçek işlem seçeneği sunucu tarafında kapalı tutulur.</p></section>
@@ -81,7 +81,10 @@
     }));
     fresh.forEach(symbol => subscribed.add(symbol));
   }
-  const observer = new MutationObserver(subscribeNewSymbols);
+  const observer = new MutationObserver(function(){
+    if (!socket && document.querySelector("[data-live-symbol]")) connect();
+    else subscribeNewSymbols();
+  });
   observer.observe(document.body, {childList:true, subtree:true});
   connect();
 })();
@@ -123,4 +126,4 @@
   refreshRadar();
   setInterval(refreshRadar, 10000);
 })();
-</script></main></body></html>
+</script><script>if ("serviceWorker" in navigator) { window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {})); }</script></main></body></html>
