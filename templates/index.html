@@ -1,6 +1,6 @@
 <!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b1220"><link rel="manifest" href="/manifest.webmanifest"><title>Kripto AI Trader</title><style>
 :root{color-scheme:dark}body{margin:0;background:#0b1220;color:#edf3fb;font:15px system-ui;padding:16px}main{max-width:1050px;margin:auto}header,.card{background:#131e30;border:1px solid #29384d;border-radius:14px;padding:16px;margin:12px 0}h1{font-size:22px;margin:0 0 6px}.muted,small{color:#9aa9bd}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.metric{font-size:22px;font-weight:700}button{padding:10px 14px;border:0;border-radius:8px;background:#6ba8ff;color:#08111f;font-weight:bold;margin:4px}button.stop{background:#572a39;color:#fff}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:9px;border-bottom:1px solid #29384d}.scroll{overflow-x:auto}.good{color:#25c58a}.bad{color:#ff6577}.pill{background:#26364e;padding:6px 10px;border-radius:20px}.flash{padding:10px;background:#26364e;border-radius:8px;margin:8px 0}@media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}body{padding:9px}}</style></head><body><main>
-<header><h1>⚡ Kripto AI Trader</h1><small>Binance Spot · Türkçe mobil panel</small><p><span class="pill">{{'BOT ÇALIŞIYOR' if bot_enabled else 'BOT DURDURULDU'}}</span> <span class="pill">{{'GERÇEK' if state.mode=='live' else 'SANAL'}}</span></p></header>
+<header><h1>⚡ Kripto AI Trader</h1><small>Binance Global + Binance TR Spot · Çift borsa analiz paneli</small><p><span class="pill">{{'BOT ÇALIŞIYOR' if bot_enabled else 'BOT DURDURULDU'}}</span> <span class="pill">{{'GERÇEK' if state.mode=='live' else 'SANAL'}}</span></p></header>
 <section class="card" id="binance-account-panel"><h3>🔐 Borsa hesabı bağlantısı</h3>
 <p class="muted">Bağlamak istediğin borsayı seç. Her borsanın API anahtarı ayrı saklanır; tarayıcıya veya bu ekrana gizli anahtar yazılmaz.</p>
 <label for="exchange-provider">Borsa seçimi</label>
@@ -11,11 +11,13 @@
 <p><a href="https://dashboard.render.com/web/srv-dc97cbom7kps73fjvbig/env" style="color:#6ba8ff">Render güvenli ortam değişkenlerini aç</a></p>
 <button type="button" id="binance-test-button">Seçili borsanın bağlantısını test et</button>
 <p id="binance-account-details" class="muted">Henüz bağlantı kontrol edilmedi.</p>
-<small class="muted">Bu panel yalnızca hesap bilgilerini okur. Gerçek emir gönderimi her iki borsa için de kapalıdır. Mevcut piyasa tarayıcısı şimdilik Binance Global piyasa verisini kullanmaya devam eder; TR piyasa taraması ayrı uyarlama ve test aşamasıdır.</small></section>
+<small class="muted">Bu panel yalnızca hesap bilgilerini okur. Gerçek emir gönderimi her iki borsa için de kapalıdır. Global ve TR piyasa verileri ayrı kaynaklardan alınır; fiyatlar birbirine karıştırılmaz.</small></section>
+<section class="card" id="trade-exchange-panel"><h3>🎯 İşlem borsası tercihi</h3><form method="post" action="/control"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><input type="hidden" name="action" value="exchange"><label for="trade-exchange">Sanal işlem motorunda kullanılacak borsa</label><select id="trade-exchange" name="trade_exchange" style="display:block;padding:10px;margin:8px 0;background:#26364e;color:#fff;border:1px solid #52647d;border-radius:8px" onchange="this.form.submit()"><option value="global" {{'selected' if trade_exchange=='global' else ''}}>Binance Global</option><option value="tr" {{'selected' if trade_exchange=='tr' else ''}}>Binance TR</option></select><p class="muted">Tercih kaydedilir. Canlı emirler kapalıdır; TR için sanal pozisyon yönlendirmesi, fiyat/pozisyon eşleştirme testleri tamamlanmadan otomatik başlatılmaz.</p></form></section>
 {% with messages=get_flashed_messages() %}{% for m in messages %}<div class="flash">{{m}}</div>{% endfor %}{% endwith %}
 <div class="grid"><section class="card"><small>Sanal bakiye</small><div class="metric">${{'%.2f'|format(balance)}}</div></section><section class="card"><small>Kapanan işlem</small><div class="metric">{{stats.total or 0}}</div></section><section class="card"><small>Gerçekleşen K/Z</small><div class="metric">${{'%.2f'|format(stats.pnl or 0)}}</div></section><section class="card"><small>Açık pozisyon</small><div class="metric">{{positions|length}}</div></section></div>
 <section class="card"><h3>Bot kontrolü</h3><form method="post" action="/control"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><button name="action" value="start">Başlat</button><button class="stop" name="action" value="stop">Durdur</button></form><form method="post" action="/scan"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><button>Şimdi tara</button></form><p class="muted">Durum: {{state.market_status}} · Son tarama: {{state.last_scan or 'Henüz yok'}}</p>{% if state.scan_error %}<p class="bad">{{state.scan_error}}</p>{% endif %}<p class="muted">Gerçek işlem seçeneği sunucu tarafında kapalı tutulur.</p></section>
 <section class="card"><h3>Coin tarayıcı</h3><p class="muted" id="live-price-status">Canlı fiyat bağlantısı hazırlanıyor…</p><div class="scroll"><table><tr><th>Coin</th><th>Güncel fiyat (USDT)</th><th>Skor</th><th>RSI</th><th>Trend</th><th>Analiz</th></tr>{% for s in state.signals %}<tr><td>{{s.symbol}}</td><td data-live-symbol="{{s.symbol}}">{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td>{{s.rsi}}</td><td>{{s.trend}}</td><td>{{' · '.join(s.reasons[:2])}}</td></tr>{% else %}<tr><td colspan="6">İlk piyasa taraması bekleniyor.</td></tr>{% endfor %}</table></div></section>
+<section class="card"><h3>🇹🇷 Binance TR coin tarayıcı</h3><p class="muted" id="tr-market-status">Binance TR canlı piyasa akışı hazırlanıyor… · Son tarama: <span id="tr-scan-time">{{state.tr_last_scan or 'Henüz yok'}}</span></p>{% if state.tr_scan_error %}<p class="bad">Binance TR taraması geçici olarak alınamadı: {{state.tr_scan_error}}</p>{% endif %}<div class="scroll"><table><tr><th>Parite</th><th>Canlı fiyat (USDT)</th><th>Skor</th><th>RSI</th><th>Trend</th><th>Analiz</th></tr><tbody id="tr-market-body">{% for s in state.tr_signals %}<tr><td>{{s.pair}}</td><td data-tr-live-symbol="{{s.raw_symbol}}">{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td>{{s.rsi}}</td><td>{{s.trend}}</td><td>{{' · '.join(s.reasons[:2])}}</td></tr>{% else %}<tr><td colspan="6">Binance TR ilk piyasa taraması bekleniyor.</td></tr>{% endfor %}</tbody></table></div></section>
 <section class="card"><h3>⚡ Hızlı fırsat radarı</h3><p class="muted">1 dakikalık mumlar · yaklaşık 90 saniyede bir tarama · Bu bölüm tek başına otomatik alım sinyali oluşturmaz. Son tarama: <span id="fast-scan-time">{{state.last_fast_scan or 'Henüz yok'}}</span></p><p id="fast-scan-status" class="muted">{% if state.fast_scan_error %}⚠ Son tarama verisi alınamadı; önceki sonuçlar korunuyor.{% else %}Tarama verisi bekleniyor.{% endif %}</p><div class="scroll"><table><tr><th>Coin</th><th>Fiyat (USDT)</th><th>Skor</th><th>5 dk değişim</th><th>Hacim oranı</th><th>RSI</th><th>İpuçları</th></tr><tbody id="fast-radar-body">{% for s in state.fast_signals %}<tr><td>{{s.symbol}}</td><td>{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td class="{{'good' if s.change_5m > 0 else 'bad'}}">{{s.change_5m}}%</td><td>{{s.volume_ratio}}x</td><td>{{s.rsi}}</td><td>{{' · '.join(s.reasons[:2])}}</td></tr>{% else %}<tr><td colspan="7">Hızlı tarama sonuçları bekleniyor.</td></tr>{% endfor %}</tbody></table></div>{% if state.fast_scan_error %}<p class="bad">Hızlı tarama verisi geçici olarak alınamadı.</p>{% endif %}</section>
 <section class="card"><h3>Açık pozisyonlar <small id="position-count"></small></h3><p class="muted">Anlık kâr/zarar tahmini; işlem ücretleri dâhil. İz süren stop, +1R seviyesinden sonra devreye girer. <span id="position-feed-status">Fiyat akışı kontrol ediliyor…</span></p><div class="scroll"><table><thead><tr><th>Coin</th><th>Giriş</th><th>Anlık</th><th>Miktar</th><th>Açık K/Z</th><th>Koruma stopu</th><th>Hedef</th><th>En yüksek</th><th>Mod</th></tr></thead><tbody id="positions-body">{% for t in positions %}<tr><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.5f'|format(t.amount)}}</td><td>—</td><td>{{'%.6f'|format(t.trailing_stop or t.stop)}}</td><td>{{'%.6f'|format(t.target)}}</td><td>{{'%.6f'|format(t.high_water or t.entry)}}</td><td>{{t.mode}}</td></tr>{% else %}<tr><td colspan="9">Açık pozisyon yok.</td></tr>{% endfor %}</tbody></table></div></section>
 <section class="card"><h3>İşlem geçmişi</h3><div class="scroll"><table><tr><th>Tarih</th><th>Coin</th><th>Giriş</th><th>Çıkış</th><th>K/Z</th><th>Durum</th><th>Neden</th></tr>{% for t in trades %}<tr><td>{{t.opened_at[:16]}}</td><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.exit) if t.exit else '-'}}</td><td>{{'%.3f'|format(t.pnl)}}</td><td>{{t.status}}</td><td>{{t.reason or '-'}}</td></tr>{% else %}<tr><td colspan="7">Henüz işlem yok.</td></tr>{% endfor %}</table></div></section>
@@ -98,6 +100,71 @@
   });
   observer.observe(document.body, {childList:true, subtree:true});
   connect();
+})();
+</script><script>
+(function(){
+  const status=document.getElementById("tr-market-status");
+  let socket=null, delay=2000, lastUpdate=0;
+  function setStatus(message,ok){
+    if(!status) return;
+    const stamp=document.getElementById("tr-scan-time");
+    status.firstChild.textContent=message+" · Son tarama: ";
+    if(stamp) status.appendChild(stamp);
+    status.style.color=ok?"#25c58a":"#ffbd66";
+  }
+  function applyTicker(t){
+    if(!t || !t.s || !t.c) return;
+    const symbol=String(t.s).replace(/_/g,"").toUpperCase();
+    const price=Number(t.c);
+    if(!Number.isFinite(price)) return;
+    document.querySelectorAll('[data-tr-live-symbol="'+symbol+'"]').forEach(cell=>{
+      cell.textContent=price.toLocaleString("en-US",{maximumFractionDigits:10});
+      cell.title="Binance TR canlı fiyat · "+new Date().toLocaleTimeString("tr-TR");
+    });
+    lastUpdate=Date.now();
+  }
+  function connect(){
+    setStatus("Binance TR canlı akışına bağlanıyor…",false);
+    try{socket=new WebSocket("wss://stream-cloud.binance.tr/ws/!miniTicker@arr");}
+    catch(e){setTimeout(connect,delay);delay=Math.min(delay*2,30000);return;}
+    socket.onopen=()=>{delay=2000;setStatus("● Binance TR canlı fiyat bağlantısı aktif",true);};
+    socket.onmessage=(event)=>{
+      try{
+        const packet=JSON.parse(event.data), data=packet.data||packet;
+        if(Array.isArray(data)) data.forEach(applyTicker); else applyTicker(data);
+        if(lastUpdate) setStatus("● Binance TR fiyatları canlı güncelleniyor",true);
+      }catch(e){}
+    };
+    socket.onerror=()=>setStatus("Binance TR akışında bağlantı sorunu",false);
+    socket.onclose=()=>{
+      setStatus("Binance TR bağlantısı kesildi; yeniden bağlanıyor…",false);
+      setTimeout(connect,delay);delay=Math.min(delay*2,30000);
+    };
+  }
+  async function refresh(){
+    try{
+      const response=await fetch("/api/status",{cache:"no-store"});
+      if(!response.ok)return;
+      const data=await response.json(), rows=data.tr_signals||[];
+      const body=document.getElementById("tr-market-body");
+      const stamp=document.getElementById("tr-scan-time");
+      if(stamp && data.tr_last_scan) stamp.textContent=data.tr_last_scan;
+      if(data.tr_scan_error){setStatus("⚠ Binance TR tarama hatası: "+data.tr_scan_error,false);return;}
+      if(!body || !rows.length)return;
+      body.replaceChildren();
+      rows.forEach(item=>{
+        const row=document.createElement("tr");
+        const vals=[item.pair||item.symbol,Number(item.price).toLocaleString("en-US",{maximumFractionDigits:10}),String(item.score)+"/100",String(item.rsi),item.trend,(item.reasons||[]).slice(0,2).join(" · ")];
+        vals.forEach((value,i)=>{
+          const cell=document.createElement("td");cell.textContent=value;
+          if(i===1)cell.dataset.trLiveSymbol=item.raw_symbol||item.symbol;
+          row.appendChild(cell);
+        });
+        body.appendChild(row);
+      });
+    }catch(e){}
+  }
+  connect();refresh();setInterval(refresh,15000);
 })();
 </script><script>
 (async function(){
