@@ -16,9 +16,13 @@ SCAN_INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "300")))
 FAST_SCAN_INTERVAL = max(15, int(os.getenv("FAST_SCAN_INTERVAL_SECONDS", "30")))
 POSITION_CHECK_INTERVAL = max(5, int(os.getenv("POSITION_CHECK_INTERVAL_SECONDS", "10")))
 MAX_POSITIONS = int(os.getenv("MAX_POSITIONS", "3"))
-RISK_PER_TRADE = float(os.getenv("RISK_PER_TRADE", "0.01"))
-MAX_DAILY_LOSS = float(os.getenv("MAX_DAILY_LOSS", "0.03"))
-PAPER_START_BALANCE = float(os.getenv("PAPER_START_BALANCE", "1000"))
+RISK_PER_TRADE = min(0.02, max(0.0025, float(os.getenv("RISK_PER_TRADE", "0.01"))))
+MAX_DAILY_LOSS = min(0.10, max(0.01, float(os.getenv("MAX_DAILY_LOSS", "0.03"))))
+PAPER_START_BALANCE = max(100.0, float(os.getenv("PAPER_START_BALANCE", "1000")))
+TRADING_FEE_RATE = min(0.005, max(0.0, float(os.getenv("TRADING_FEE_RATE", "0.001"))))
+SIMULATED_SLIPPAGE = min(0.005, max(0.0, float(os.getenv("SIMULATED_SLIPPAGE", "0.0005"))))
+TRAILING_STOP_ENABLED = os.getenv("TRAILING_STOP_ENABLED", "true").lower() == "true"
+MAX_HOLD_HOURS = min(168, max(1, int(os.getenv("MAX_HOLD_HOURS", "48"))))
 ALLOW_LIVE = os.getenv("ALLOW_LIVE_TRADING", "false").lower() == "true"
 API_KEY = os.getenv("BINANCE_API_KEY", "")
 API_SECRET = os.getenv("BINANCE_API_SECRET", "")
@@ -45,6 +49,8 @@ state = {"running": False, "mode": "paper", "last_scan": None, "market_status": 
          "signals": [], "fast_signals": [], "last_fast_scan": None, "fast_scan_error": None, "scan_error": None, "thread_started": False}
 lock = threading.RLock()
 price_cache = {"ts": 0.0, "prices": {}, "updated_at": None}
+position_price_cache = {}
+position_price_lock = threading.RLock()
 
 class PostgresCompat:
     def __init__(self):
@@ -80,6 +86,8 @@ def init_db():
                 status TEXT NOT NULL, mode TEXT NOT NULL, opened_at TEXT NOT NULL, closed_at TEXT, reason TEXT)""")
             c.execute("""CREATE TABLE IF NOT EXISTS equity (
                 id BIGSERIAL PRIMARY KEY, ts TEXT NOT NULL, balance DOUBLE PRECISION NOT NULL)""")
+            for name, typ in [("high_water","DOUBLE PRECISION"),("trailing_stop","DOUBLE PRECISION"),("entry_fee","DOUBLE PRECISION DEFAULT 0"),("exit_fee","DOUBLE PRECISION DEFAULT 0"),("entry_order_id","TEXT"),("exit_order_id","TEXT"),("last_checked_at","TEXT"),("peak_pnl_pct","DOUBLE PRECISION DEFAULT 0")]:
+                c.execute(f"ALTER TABLE trades ADD COLUMN IF NOT EXISTS {name} {typ}")
         # Migrate any SQLite history still present on the service's local disk.
         if os.path.exists(DB_PATH):
             try:
@@ -114,6 +122,10 @@ def init_db():
                 opened_at TEXT NOT NULL, closed_at TEXT, reason TEXT)""")
             c.execute("""CREATE TABLE IF NOT EXISTS equity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, balance REAL NOT NULL)""")
+            existing = {row["name"] for row in c.execute("PRAGMA table_info(trades)").fetchall()}
+            for name, typ in [("high_water","REAL"),("trailing_stop","REAL"),("entry_fee","REAL DEFAULT 0"),("exit_fee","REAL DEFAULT 0"),("entry_order_id","TEXT"),("exit_order_id","TEXT"),("last_checked_at","TEXT"),("peak_pnl_pct","REAL DEFAULT 0")]:
+                if name not in existing:
+                    c.execute(f"ALTER TABLE trades ADD COLUMN {name} {typ}")
     if not setting("paper_balance"):
         set_setting("paper_balance", str(PAPER_START_BALANCE))
     if not setting("bot_enabled"):
@@ -165,9 +177,12 @@ def indicators(klines):
     avg_vol = sum(volumes[-21:-1])/max(1,len(volumes[-21:-1]))
     vol_ratio = volumes[-1]/avg_vol if avg_vol else 1
     change_5m = (closes[-1]/closes[-2]-1)*100 if len(closes)>1 else 0
+    true_ranges = [max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1])) for i in range(1,len(closes))]
+    atr = sum(true_ranges[-14:]) / max(1,len(true_ranges[-14:]))
     return {"price":closes[-1], "rsi":rsi(closes), "ema9":e9[-1], "ema21":e21[-1],
             "ema50":e50[-1], "macd":macd_line, "macd_signal":signal_line,
-            "volume_ratio":vol_ratio, "change_pct":change_5m,
+            "volume_ratio":vol_ratio, "change_pct":change_5m, "atr":atr,
+            "atr_pct":(atr/closes[-1]*100) if closes[-1] else 0,
             "high":max(highs[-20:]), "low":min(lows[-20:])}
 
 def score_market(symbol, k15, k5=None):
@@ -316,67 +331,96 @@ def record_equity():
         c.execute("INSERT INTO equity(ts,balance) VALUES(?,?)", (now(), current_balance()))
 
 def open_paper_trade(signal):
-    balance = current_balance()
-    if balance <= 0 or daily_realized_loss() <= -PAPER_START_BALANCE*MAX_DAILY_LOSS: return
-    if len(open_positions()) >= MAX_POSITIONS: return
-    if signal["score"] < 70 or signal["crash"]: return
-    if any(p["symbol"] == signal["symbol"] for p in open_positions()): return
-    price = signal["price"]
-    # ATR-like volatility estimate from recent candle range; conservative fallback.
-    stop_pct = 0.025
-    risk_cash = balance * RISK_PER_TRADE
-    qty = risk_cash/(price*stop_pct)
-    notional = min(qty*price, balance*0.25)
-    qty = notional/price
-    stop, target = price*(1-stop_pct), price*(1+stop_pct*2)
+    # Real-money routing remains disabled until native protective orders and reconciliation exist.
     if state["mode"] == "live":
-        if not ALLOW_LIVE: return
-        ex = exchange()
-        market = ex.market(signal["symbol"])
-        qty = float(ex.amount_to_precision(signal["symbol"], qty))
-        order = ex.create_market_buy_order(signal["symbol"], qty)
-        price = float(order.get("average") or price)
-        stop, target = price*(1-stop_pct), price*(1+stop_pct*2)
-    else:
-        if notional > balance: return
-        set_setting("paper_balance", balance-notional)
+        log.warning("Canlı emir engellendi: korumalı canlı emir yürütücüsü henüz etkin değil.")
+        return
+    if signal["score"] < 70 or signal["crash"] or daily_realized_loss() <= -PAPER_START_BALANCE*MAX_DAILY_LOSS:
+        return
+    existing = open_positions()
+    if len(existing) >= MAX_POSITIONS or any(p["symbol"] == signal["symbol"] for p in existing):
+        return
+    price = float(signal["price"])
+    atr_pct = float((signal.get("indicators") or {}).get("atr_pct") or 1.4) / 100
+    stop_pct = min(0.04, max(0.012, atr_pct*1.8))
+    balance = current_balance()
+    if balance <= 0: return
+    risk_cash = balance*RISK_PER_TRADE
+    notional = min(risk_cash/stop_pct, balance*0.25)
+    entry_price = price*(1+SIMULATED_SLIPPAGE)
+    qty = notional/entry_price
+    entry_fee = notional*TRADING_FEE_RATE
+    if notional < 10 or notional+entry_fee > balance: return
+    stop, target = entry_price*(1-stop_pct), entry_price*(1+stop_pct*2)
     with db() as c:
-        c.execute("""INSERT INTO trades(symbol,side,entry,amount,stop,target,status,mode,opened_at)
-                     VALUES(?,?,?,?,?,?,?,?,?)""",
-                  (signal["symbol"],"BUY",price,qty,stop,target,"OPEN",state["mode"],now()))
+        row = c.execute("SELECT value FROM settings WHERE key='paper_balance'").fetchone()
+        cash = float(row["value"]) if row else PAPER_START_BALANCE
+        count = c.execute("SELECT COUNT(*) AS n FROM trades WHERE status='OPEN'").fetchone()["n"]
+        duplicate = c.execute("SELECT id FROM trades WHERE status='OPEN' AND symbol=?", (signal["symbol"],)).fetchone()
+        if cash < notional+entry_fee or count >= MAX_POSITIONS or duplicate: return
+        c.execute("UPDATE settings SET value=? WHERE key='paper_balance'", (str(cash-notional-entry_fee),))
+        c.execute("""INSERT INTO trades(symbol,side,entry,amount,stop,target,status,mode,opened_at,
+                     high_water,trailing_stop,entry_fee,exit_fee,last_checked_at,peak_pnl_pct)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  (signal["symbol"],"BUY",entry_price,qty,stop,target,"OPEN","paper",now(),entry_price,None,entry_fee,0,now(),0))
     record_equity()
 
 def close_trade(trade, price, reason):
-    qty = float(trade["amount"])
-    entry = float(trade["entry"])
-    pnl = (price-entry)*qty
     if trade["mode"] == "live":
-        if not ALLOW_LIVE: return
-        ex = exchange()
-        qty = float(ex.amount_to_precision(trade["symbol"], qty))
-        order = ex.create_market_sell_order(trade["symbol"], qty)
-        price = float(order.get("average") or price)
-        pnl = (price-entry)*qty
-    else:
-        set_setting("paper_balance", current_balance()+price*qty)
+        log.error("Canlı pozisyon kapatma engellendi; borsa hesabı manuel kontrol edilmeli.")
+        return
+    qty, entry = float(trade["amount"]), float(trade["entry"])
+    exit_price = float(price)*(1-SIMULATED_SLIPPAGE)
+    exit_fee = exit_price*qty*TRADING_FEE_RATE
+    entry_fee = float(trade["entry_fee"] or 0)
+    pnl = (exit_price-entry)*qty-entry_fee-exit_fee
     with db() as c:
-        c.execute("""UPDATE trades SET exit=?,pnl=?,status='CLOSED',closed_at=?,reason=? WHERE id=?""",
-                  (price,pnl,now(),reason,trade["id"]))
-    record_equity()
+        cur = c.execute("""UPDATE trades SET exit=?,pnl=?,status='CLOSED',closed_at=?,reason=?,
+                           exit_fee=?,last_checked_at=? WHERE id=? AND status='OPEN'""",
+                        (exit_price,pnl,now(),reason,exit_fee,now(),trade["id"]))
+        if cur.rowcount:
+            row = c.execute("SELECT value FROM settings WHERE key='paper_balance'").fetchone()
+            cash = float(row["value"]) if row else PAPER_START_BALANCE
+            c.execute("UPDATE settings SET value=? WHERE key='paper_balance'", (str(cash+exit_price*qty-exit_fee),))
+    if cur.rowcount: record_equity()
 
 def manage_positions():
     for trade in open_positions():
         try:
             price = current_price(trade["symbol"])
-            if price <= float(trade["stop"]): close_trade(trade,price,"Zarar durdur")
-            elif price >= float(trade["target"]): close_trade(trade,price,"Kâr hedefi")
-            else:
-                # Emergency protection: fast 5-minute candle drop.
-                k = get_klines(trade["symbol"],"5m",3)
-                if len(k)>=2:
-                    prev, last = float(k[-2][4]), float(k[-1][4])
-                    if last/prev-1 <= -0.025: close_trade(trade,price,"Ani düşüş koruması")
-        except Exception as e: log.exception("Pozisyon yönetimi hatası: %s",e)
+            entry, initial_stop = float(trade["entry"]), float(trade["stop"])
+            risk_unit = max(entry-initial_stop, entry*0.005)
+            high_water = max(float(trade["high_water"] or entry), price)
+            peak_pct = max(float(trade["peak_pnl_pct"] or 0), (high_water/entry-1)*100)
+            trailing = float(trade["trailing_stop"] or 0)
+            if TRAILING_STOP_ENABLED and high_water >= entry+risk_unit:
+                trailing = max(trailing, entry+entry*TRADING_FEE_RATE*2, high_water-risk_unit)
+            effective_stop = max(initial_stop, trailing)
+            with position_price_lock:
+                position_price_cache[trade["symbol"]] = {"price":price,"updated_at":now()}
+            with db() as c:
+                c.execute("""UPDATE trades SET high_water=?,trailing_stop=?,peak_pnl_pct=?,last_checked_at=?
+                             WHERE id=? AND status='OPEN'""",
+                          (high_water,trailing if trailing else None,peak_pct,now(),trade["id"]))
+            if price <= effective_stop:
+                close_trade(trade,price,"İz süren stop" if trailing and effective_stop==trailing else "Zarar durdur")
+                continue
+            if price >= float(trade["target"]):
+                close_trade(trade,price,"Kâr hedefi")
+                continue
+            candles = get_klines(trade["symbol"],"5m",4)
+            closed = candles[:-1]
+            if len(closed)>=2:
+                prev,last = float(closed[-2][4]),float(closed[-1][4])
+                if prev>0 and last/prev-1<=-0.025:
+                    close_trade(trade,price,"5 dk ani düşüş koruması")
+                    continue
+            opened = datetime.fromisoformat(str(trade["opened_at"]).replace("Z","+00:00"))
+            age_hours = (datetime.now(timezone.utc)-opened).total_seconds()/3600
+            if age_hours>=MAX_HOLD_HOURS and price<entry*1.005:
+                close_trade(trade,price,"Maksimum elde tutma süresi")
+        except Exception:
+            log.exception("Pozisyon yönetimi hatası: %s",trade["symbol"])
 
 def worker():
     # Separate clocks keep the slower trend scan independent from the fast radar.
@@ -433,8 +477,8 @@ def index():
 def control():
     action = request.form.get("action")
     if action == "start":
-        if state["mode"] == "live" and not (ALLOW_LIVE and API_KEY and API_SECRET):
-            flash("Gerçek işlem için sunucu tarafında izin ve API anahtarları eksik.")
+        if state["mode"] == "live":
+            flash("Gerçek emir gönderimi güvenlik nedeniyle kapalı. Korumalı canlı emir altyapısı tamamlanmalı.")
         else:
             set_setting("bot_enabled","1")
             flash("Bot başlatıldı.")
@@ -443,8 +487,8 @@ def control():
         flash("Yeni işlemler durduruldu. Açık pozisyonların stop/hedef takibi devam eder.")
     elif action == "mode":
         requested = request.form.get("mode","paper")
-        if requested == "live" and not (ALLOW_LIVE and API_KEY and API_SECRET):
-            flash("Gerçek işlem modu etkin değil. Sunucu güvenlik ayarlarını kontrol edin.")
+        if requested == "live":
+            flash("Gerçek işlem modu henüz etkinleştirilemez. Binance bağlantısı salt-okunur test modundadır.")
         else:
             state["mode"] = requested
             flash("Çalışma modu: " + ("Gerçek işlem" if requested=="live" else "Sanal işlem"))
@@ -466,8 +510,13 @@ def api_prices():
     if not symbols:
         return jsonify({"prices": {}, "updated_at": now()})
     try:
-        tickers = public_get("/api/v3/ticker/price", {"symbols": json.dumps(symbols)})
-        prices = {t["symbol"]: float(t["price"]) for t in tickers if t.get("symbol") in symbols}
+        prices = {}
+        for symbol in symbols:
+            try:
+                ticker = public_get("/api/v3/ticker/price", {"symbol":symbol})
+                prices[symbol] = float(ticker["price"])
+            except Exception as symbol_error:
+                log.info("Fiyat atlandı %s: %s",symbol,symbol_error)
         updated = now()
         with lock:
             price_cache.update({"ts": time.time(), "prices": prices, "updated_at": updated})
@@ -488,6 +537,23 @@ def api_status():
                         "last_scan":state["last_scan"],"last_fast_scan":state["last_fast_scan"],
                         "status":state["market_status"],"error":state["scan_error"],
                         "signals":state["signals"][:15],"fast_signals":state["fast_signals"]})
+
+@app.get("/api/positions")
+def api_positions():
+    with position_price_lock:
+        marks = dict(position_price_cache)
+    result = []
+    for row in open_positions():
+        item = dict(row)
+        mark = marks.get(item["symbol"], {})
+        current, entry, qty = float(mark.get("price") or item["entry"]), float(item["entry"]), float(item["amount"])
+        item["current_price"] = current
+        item["unrealized_pnl"] = (current-entry)*qty-float(item.get("entry_fee") or 0)-current*qty*TRADING_FEE_RATE
+        item["unrealized_pct"] = ((current/entry)-1)*100 if entry else 0
+        item["effective_stop"] = max(float(item["stop"]),float(item.get("trailing_stop") or 0))
+        item["price_updated_at"] = mark.get("updated_at")
+        result.append(item)
+    return jsonify(result)
 
 @app.get("/api/trades")
 def api_trades():
@@ -543,7 +609,13 @@ self.addEventListener('fetch', event => { if (event.request.method !== 'GET') re
     return Response(js, mimetype="application/javascript", headers={"Service-Worker-Allowed": "/"})
 
 @app.get("/health")
-def health(): return jsonify({"ok":True,"service":"Kripto AI Trader"})
+def health():
+    try:
+        with db() as c: c.execute("SELECT 1").fetchone()
+        return jsonify({"ok":True,"service":"Kripto AI Trader","database":"ok","live_orders_enabled":False})
+    except Exception:
+        log.exception("Health check database failure")
+        return jsonify({"ok":False,"service":"Kripto AI Trader","database":"error"}),503
 
 init_db()
 if __name__ == "__main__":
