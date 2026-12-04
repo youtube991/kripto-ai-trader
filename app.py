@@ -636,11 +636,13 @@ def binance_account_readonly():
         return jsonify({
             "ok": True,
             "exchange": "Binance Spot",
-            "permissions_test": "read",
+            "permissions_test": "read-only balance query",
             "usdt_free": float(usdt.get("free") or 0),
             "usdt_used": float(usdt.get("used") or 0),
             "usdt_total": float(usdt.get("total") or 0),
-            "live_orders_enabled": bool(ALLOW_LIVE)
+            "account_connected": True,
+            "live_orders_enabled": False,
+            "note": "Bu uygulama sürümünde gerçek emir gönderimi kapalıdır."
         })
     except Exception:
         log.exception("Binance salt-okunur hesap kontrolü başarısız")
