@@ -1,4 +1,5 @@
-import os, time, threading, sqlite3, logging, secrets, json
+import os, time, threading, sqlite3, logging, secrets, json, hmac, hashlib
+from urllib.parse import urlencode
 from datetime import datetime, timezone
 from functools import wraps
 from flask import Flask, jsonify, request, render_template, redirect, url_for, session, flash, Response
@@ -26,6 +27,8 @@ MAX_HOLD_HOURS = min(168, max(1, int(os.getenv("MAX_HOLD_HOURS", "48"))))
 ALLOW_LIVE = os.getenv("ALLOW_LIVE_TRADING", "false").lower() == "true"
 API_KEY = os.getenv("BINANCE_API_KEY", "")
 API_SECRET = os.getenv("BINANCE_API_SECRET", "")
+BINANCE_TR_API_KEY = os.getenv("BINANCE_TR_API_KEY", "")
+BINANCE_TR_API_SECRET = os.getenv("BINANCE_TR_API_SECRET", "")
 DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", "")
 BASE_URL = os.getenv("BINANCE_MARKET_DATA_URL", "https://data-api.binance.vision")
 
@@ -686,6 +689,43 @@ def binance_account_readonly():
     except Exception:
         log.exception("Binance salt-okunur hesap kontrolü başarısız")
         return jsonify({"ok": False, "message": "Binance bağlantısı doğrulanamadı. API izinlerini ve IP kısıtlamasını kontrol edin."}), 502
+
+@app.get("/api/binance-tr/account")
+def binance_tr_account_readonly():
+    """Read-only Binance TR account check; this route never submits orders."""
+    if not BINANCE_TR_API_KEY or not BINANCE_TR_API_SECRET:
+        return jsonify({"ok": False, "message": "Binance TR API anahtarları sunucu ortamına eklenmemiş."}), 409
+    try:
+        params = {"timestamp": int(time.time() * 1000), "recvWindow": 5000}
+        query = urlencode(params)
+        signature = hmac.new(BINANCE_TR_API_SECRET.encode("utf-8"), query.encode("utf-8"), hashlib.sha256).hexdigest()
+        response = requests.get(
+            "https://www.binance.tr/open/v1/account/spot",
+            params={**params, "signature": signature},
+            headers={"X-MBX-APIKEY": BINANCE_TR_API_KEY},
+            timeout=15
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("code") != 0:
+            raise RuntimeError("Binance TR API isteği başarısız")
+        account = payload.get("data") or {}
+        assets = account.get("accountAssets") or []
+        usdt = next((a for a in assets if a.get("asset") == "USDT"), {})
+        try_asset = next((a for a in assets if a.get("asset") == "TRY"), {})
+        usdt_free, usdt_locked = float(usdt.get("free") or 0), float(usdt.get("locked") or 0)
+        try_free, try_locked = float(try_asset.get("free") or 0), float(try_asset.get("locked") or 0)
+        return jsonify({
+            "ok": True, "exchange": "Binance TR", "permissions_test": "read-only account query",
+            "usdt_free": usdt_free, "usdt_used": usdt_locked, "usdt_total": usdt_free + usdt_locked,
+            "try_free": try_free, "try_used": try_locked, "try_total": try_free + try_locked,
+            "account_connected": True, "live_orders_enabled": False,
+            "note": "Yalnızca hesap bilgisi okundu; emir gönderme özelliği kapalıdır."
+        })
+    except Exception:
+        log.exception("Binance TR salt-okunur hesap kontrolü başarısız")
+        return jsonify({"ok": False, "message": "Binance TR bağlantısı doğrulanamadı. API anahtarını ve okuma iznini kontrol edin."}), 502
+
 
 @app.get("/manifest.webmanifest")
 def pwa_manifest():
