@@ -1738,6 +1738,23 @@ def close_trade(trade, price, reason):
     if cur.rowcount: record_equity(exchange_name, quote_asset)
     return bool(cur.rowcount)
 
+def position_5m_crash_detected(symbol, exchange_name):
+    """Return True only when fresh 5m candles confirm a sharp drop; missing data is non-fatal."""
+    try:
+        candles = (get_binance_tr_klines(symbol, "5m", 4) if exchange_name == "tr"
+                   else get_klines(symbol, "5m", 4))
+        closed = candles[:-1]
+        if len(closed) >= 2:
+            prev, last = float(closed[-2][4]), float(closed[-1][4])
+            return prev > 0 and last / prev - 1 <= -0.025
+    except Exception as exc:
+        # The live mark and hard stop/target are already checked independently.
+        # A rate-limited auxiliary candle request must not abort position management.
+        log.warning("5 dk ani düşüş kontrolü geçici olarak atlandı (%s): %s",
+                    symbol, str(exc)[:160])
+    return False
+
+
 def manage_positions():
     for trade in open_positions():
         try:
@@ -1770,14 +1787,9 @@ def manage_positions():
             if time.monotonic()-last_candle_check >= 300:
                 # Set before request: blocked REST calls must not be retried every position cycle.
                 position_candle_check[candle_key] = time.monotonic()
-                candles = (get_binance_tr_klines(trade["symbol"],"5m",4) if exchange_name == "tr"
-                           else get_klines(trade["symbol"],"5m",4))
-                closed = candles[:-1]
-                if len(closed)>=2:
-                    prev,last = float(closed[-2][4]),float(closed[-1][4])
-                    if prev>0 and last/prev-1<=-0.025:
-                        close_trade(trade,price,"5 dk ani düşüş koruması")
-                        continue
+                if position_5m_crash_detected(trade["symbol"], exchange_name):
+                    close_trade(trade,price,"5 dk ani düşüş koruması")
+                    continue
             opened = datetime.fromisoformat(str(trade["opened_at"]).replace("Z","+00:00"))
             age_hours = (datetime.now(timezone.utc)-opened).total_seconds()/3600
             if age_hours>=MAX_HOLD_HOURS and price<entry*1.005:
