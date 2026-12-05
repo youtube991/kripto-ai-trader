@@ -35,6 +35,27 @@ class IsolatedTrDataServiceTests(unittest.TestCase):
         self.assertFalse(cached)
         self.assertLess(rows[0][0], rows[-1][0])
 
+    def test_raw_six_field_binance_rows_are_accepted_for_five_minute_data(self):
+        now_ms = int(time.time() * 1000)
+        current_open = (now_ms // 300000) * 300000
+        rows = [
+            [current_open - (65 - i) * 300000, "1", "2", "0.5", "1.5", "10"]
+            for i in range(65)
+        ]
+        response = Mock(status_code=200)
+        response.json.return_value = rows
+        response.raise_for_status.return_value = None
+        with patch.object(service.requests, "get", return_value=response):
+            result, cached = service.fetch_klines("BTCTRY", "5m", 65)
+        self.assertFalse(cached)
+        self.assertEqual(len(result), 65)
+        self.assertEqual(result[-1][6], result[-1][0] + 300000 - 1)
+
+    def test_root_health_probe_returns_success(self):
+        result = service.app.test_client().get("/")
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.get_json()["ok"])
+
     def test_418_sets_retry_after_cooldown(self):
         response = Mock(status_code=418)
         response.headers = {"Retry-After": "600"}
