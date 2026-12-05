@@ -52,6 +52,57 @@ class AppSmokeTests(unittest.TestCase):
         self.assertGreater(values["atr_pct"], 0)
         self.assertIn("rsi", values)
 
+    def test_binance_tr_websocket_kline_parser_updates_and_closes_candles(self):
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_total_messages = 0
+        open_msg = {
+            "stream":"btctry@kline_15m",
+            "data":{"e":"kline","E":1700000000000,"s":"BTCTRY",
+                    "k":{"t":1700000000000,"s":"BTCTRY","i":"15m",
+                         "o":"100","h":"105","l":"99","c":"103","v":"250","x":False}}
+        }
+        self.assertEqual(trader.update_tr_websocket_klines(open_msg), 1)
+        cached = trader.tr_ws_klines[("BTCTRY","15m")]
+        self.assertEqual(len(cached), 1)
+        self.assertFalse(cached[0]["closed"])
+        close_msg = dict(open_msg)
+        close_msg["data"] = dict(open_msg["data"])
+        close_msg["data"]["k"] = dict(open_msg["data"]["k"], c="104", x=True)
+        self.assertEqual(trader.update_tr_websocket_klines(close_msg), 1)
+        self.assertEqual(len(trader.tr_ws_klines[("BTCTRY","15m")]), 1)
+        self.assertTrue(trader.tr_ws_klines[("BTCTRY","15m")][0]["closed"])
+        self.assertEqual(trader.tr_ws_klines[("BTCTRY","15m")][0]["row"][4], "104")
+
+    def test_binance_tr_ws_candle_warmup_does_not_hit_blocked_rest_api(self):
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = {"BTCTRY"}
+        trader.tr_klines_cache.clear()
+        for i in range(20):
+            trader.tr_ws_klines[("BTCTRY","15m")] = [
+                {"row":[i*900000,"100","101","99","100","10"],"closed":True}
+                for i in range(20)
+            ]
+        with patch.object(trader.requests, "get", side_effect=AssertionError("REST must not be called")):
+            with self.assertRaisesRegex(RuntimeError, "20/60"):
+                trader.get_binance_tr_klines("BTCTRY","15m",120)
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = set()
+
+    def test_binance_tr_ws_candles_replace_current_bar_and_serve_after_warmup(self):
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = {"BTCTRY"}
+        history = []
+        for i in range(60):
+            history.append({"row":[i*900000,"100","101","99","100","10"],"closed":True})
+        history.append({"row":[60*900000,"100","101","99","100","10"],"closed":False})
+        trader.tr_ws_klines[("BTCTRY","15m")] = history
+        with patch.object(trader.requests, "get", side_effect=AssertionError("REST must not be called")):
+            result = trader.get_binance_tr_klines("BTCTRY","15m",120)
+        self.assertEqual(len(result), 61)
+        self.assertEqual(result[-1][0], 60*900000)
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = set()
+
     def test_binance_tr_klines_raw_list_response_is_cached(self):
         trader.tr_klines_cache.clear()
         trader.tr_api_last_call = 0.0
