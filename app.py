@@ -5,6 +5,7 @@ from functools import wraps
 from flask import Flask, jsonify, request, render_template, redirect, url_for, session, flash, Response
 import requests
 import ai_engine
+import opportunity_engine
 
 try:
     import websocket
@@ -55,7 +56,7 @@ TR_KLINES_CACHE_SECONDS = max(60, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS
 # Subscribe more than a handful of liquid TR markets so candle history warms in parallel.
 TR_KLINE_SUBSCRIPTION_LIMIT = max(3, min(20, int(os.getenv("TR_KLINE_SUBSCRIPTION_LIMIT", "10"))))
 TR_WS_URL = os.getenv("BINANCE_TR_WS_URL", "wss://stream-cloud.binance.tr/ws/!miniTicker@arr")
-GLOBAL_WS_URL = os.getenv("BINANCE_GLOBAL_WS_URL", "wss://stream.binance.com:9443/ws/!miniTicker@arr")
+GLOBAL_WS_URL = os.getenv("BINANCE_GLOBAL_WS_URL", "wss://stream.binance.com:9443/ws/!ticker@arr")
 global_ws_prices = {}
 global_ws_prices_lock = threading.RLock()
 global_radar_history = {}
@@ -125,7 +126,7 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("kripto-ai-trader")
 
 state = {"running": False, "mode": "paper", "last_scan": None, "market_status": "Hazır",
-         "signals": [], "fast_signals": [], "fast_volume_signals": [], "fast_momentum_signals": [], "fast_early_signals": [], "last_fast_scan": None, "fast_scan_error": None, "scan_error": None,
+         "signals": [], "fast_signals": [], "fast_volume_signals": [], "fast_momentum_signals": [], "fast_early_signals": [], "opportunity_signals": [], "opportunity_ai_status": "Açıklanabilir çok faktörlü skor aktif; eğitilmiş model olasılığı henüz bağlı değil.", "last_fast_scan": None, "fast_scan_error": None, "scan_error": None,
          "tr_signals": [], "tr_last_scan": None, "tr_scan_error": None, "thread_started": False}
 lock = threading.RLock()
 price_cache = {"ts": 0.0, "prices": {}, "updated_at": None,
@@ -560,19 +561,27 @@ def score_market(symbol, k15, k5=None, source=None):
 
 
 
-def record_global_radar_tick(symbol, price, quote_volume, event_ms):
-    """Keep compact all-market minute turnover buckets and ten-second price samples."""
+def record_global_radar_tick(symbol, price, quote_volume, event_ms, ticker=None):
+    """Keep all-market price, quote-turnover and best-bid/ask observations."""
     minute = int(event_ms // 60000)
+    ticker = ticker or {}
+    market = {
+        "bid": float(ticker.get("b") or 0), "bid_qty": float(ticker.get("B") or 0),
+        "ask": float(ticker.get("a") or 0), "ask_qty": float(ticker.get("A") or 0),
+        "quote_volume_24h": float(ticker.get("q") or 0),
+        "high_24h": float(ticker.get("h") or 0), "low_24h": float(ticker.get("l") or 0),
+    }
     with global_radar_history_lock:
         item = global_radar_history.get(symbol)
         if item is None:
             item = {"price": price, "last_event_ms": event_ms, "last_quote_volume": quote_volume,
-                    "price_points": [], "volume_buckets": []}
+                    "price_points": [[event_ms, price]], "volume_buckets": [[minute, 0.0]]}
+            item.update(market)
             global_radar_history[symbol] = item
             return
         previous_quote = item.get("last_quote_volume", 0.0)
-        # q is a rolling 24h quote volume; positive deltas are an approximate turnover proxy.
         delta = max(0.0, quote_volume - previous_quote) if quote_volume > 0 and previous_quote > 0 else 0.0
+        item.update(market)
         item["last_quote_volume"] = quote_volume
         item["price"] = price
         item["last_event_ms"] = event_ms
@@ -587,6 +596,7 @@ def record_global_radar_tick(symbol, price, quote_volume, event_ms):
             points.append([event_ms, price])
             if len(points) > 40:
                 del points[:-40]
+
 
 
 def update_global_websocket_prices(message):
@@ -617,7 +627,7 @@ def update_global_websocket_prices(message):
                 try:
                     quote_volume = float(row.get("q") or 0)
                     if quote_volume >= 0:
-                        record_global_radar_tick(symbol, price, quote_volume, event_ms)
+                        record_global_radar_tick(symbol, price, quote_volume, event_ms, row)
                 except (TypeError, ValueError):
                     pass
                 latest_event_at = event_at
@@ -1438,29 +1448,36 @@ def evaluate_fast_radar(history, now_ms=None):
 
 
 def fast_scan_market():
-    """Evaluate all observed Binance Global spot symbols without REST fan-out."""
+    """Evaluate all observed Binance Global spot symbols without per-symbol REST fan-out."""
     try:
         with global_radar_history_lock:
-            snapshot={s:{"price":v.get("price"),"last_event_ms":v.get("last_event_ms"),
-                         "price_points":[list(p) for p in v.get("price_points",[])],
-                         "volume_buckets":[list(b) for b in v.get("volume_buckets",[])]}
-                      for s,v in global_radar_history.items()}
+            snapshot={s:{key:value for key,value in v.items() if key in {
+                "price","last_event_ms","price_points","volume_buckets","bid","bid_qty",
+                "ask","ask_qty","quote_volume_24h","high_24h","low_24h"
+            }} for s,v in global_radar_history.items()}
+            for item in snapshot.values():
+                item["price_points"]=[list(p) for p in item.get("price_points",[])]
+                item["volume_buckets"]=[list(b) for b in item.get("volume_buckets",[])]
         volumes,momentum,early,combined=evaluate_fast_radar(snapshot)
+        opportunities=opportunity_engine.analyze_opportunities(snapshot)
         with lock:
             if snapshot:
                 state["fast_volume_signals"]=volumes
                 state["fast_momentum_signals"]=momentum
                 state["fast_early_signals"]=early
                 state["fast_signals"]=combined
+                state["opportunity_signals"]=opportunities
                 state["last_fast_scan"]=now()
                 state["fast_scan_error"]=None
             else:
-                state["fast_scan_error"]="Binance Global tüm-piyasa WebSocket verisi henüz oluşmadı."
+                state["fast_scan_error"]="Binance Global tüm-piyasa ticker WebSocket verisi henüz oluşmadı."
         return combined
     except Exception as exc:
         with lock: state["fast_scan_error"]=str(exc)[:220]
-        log.warning("Üç aşamalı fırsat radarı başarısız: %s",exc)
+        log.warning("Fırsat ve risk analiz motoru başarısız: %s",exc)
         return []
+
+
 
 def exchange():
     if not ccxt: raise RuntimeError("ccxt paketi kurulu değil")
@@ -2129,6 +2146,8 @@ def api_status():
                         "fast_volume_signals":state["fast_volume_signals"],
                         "fast_momentum_signals":state["fast_momentum_signals"],
                         "fast_early_signals":state["fast_early_signals"],
+                        "opportunity_signals":state["opportunity_signals"],
+                        "opportunity_ai_status":state["opportunity_ai_status"],
                         "fast_scan_error":state["fast_scan_error"],
                         "tr_signals":state["tr_signals"], "tr_last_scan":state["tr_last_scan"],
                         "tr_scan_error":state["tr_scan_error"],
