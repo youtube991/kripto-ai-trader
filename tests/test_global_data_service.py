@@ -14,6 +14,11 @@ class GlobalDataGatewayTests(unittest.TestCase):
         gateway._last_result.update({"at": None, "endpoint": None, "symbol": None,
                                      "count": 0, "source": None, "error": None,
                                      "upstream_status": None})
+        gateway._tr_cache.clear()
+        gateway._tr_last_call = 0.0
+        gateway._tr_cooldown_until = 0.0
+        gateway._tr_last_result.update({"at": None, "symbol": None, "count": 0,
+                                        "source": None, "error": None, "upstream_status": None})
 
     def headers(self):
         return {"Authorization": "Bearer ci-global-token"}
@@ -55,6 +60,43 @@ class GlobalDataGatewayTests(unittest.TestCase):
         self.assertEqual(len(candles), 2)
         self.assertLess(candles[0][0], candles[1][0])
         self.assertLess(candles[-1][6], now)
+
+    def test_tr_raw_six_field_candles_are_served_from_oregon_gateway(self):
+        now = int(__import__("time").time() * 1000)
+        current_open = (now // 300000) * 300000
+        rows = [[current_open-(60-i)*300000, "1", "2", "0.5", "1.5", "10"]
+                for i in range(60)]
+        response = Mock(status_code=200)
+        response.json.return_value = rows
+        with patch.object(gateway.requests, "get", return_value=response):
+            result = gateway.app.test_client().get(
+                "/v1/tr-klines?symbol=BTCTRY&interval=5m&limit=60", headers=self.headers())
+        self.assertEqual(result.status_code, 200)
+        candles = result.get_json()["candles"]
+        self.assertEqual(len(candles), 60)
+        self.assertEqual(candles[-1][6], candles[-1][0] + 300000 - 1)
+        self.assertIn("Binance TR", result.get_json()["source"])
+
+    def test_tr_418_sets_separate_retry_after_and_status(self):
+        response = Mock(status_code=418)
+        response.headers = {"Retry-After": "90"}
+        with patch.object(gateway.requests, "get", return_value=response):
+            result = gateway.app.test_client().get(
+                "/v1/tr-klines?symbol=BTCTRY&interval=15m&limit=60", headers=self.headers())
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(result.get_json()["upstream_status"], 418)
+        self.assertGreaterEqual(int(result.headers["Retry-After"]), 89)
+        self.assertGreaterEqual(gateway._tr_cooldown_until - __import__("time").monotonic(), 89)
+
+    def test_tr_418_without_retry_header_uses_long_cooldown(self):
+        response = Mock(status_code=418)
+        response.headers = {}
+        with patch.object(gateway.requests, "get", return_value=response):
+            result = gateway.app.test_client().get(
+                "/v1/tr-klines?symbol=BTCTRY&interval=15m&limit=60", headers=self.headers())
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(result.get_json()["upstream_status"], 418)
+        self.assertGreaterEqual(int(result.headers["Retry-After"]), 899)
 
     def test_okx_429_sets_retry_after_and_exposes_status(self):
         response = Mock(status_code=429)
