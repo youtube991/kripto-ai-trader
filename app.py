@@ -42,7 +42,7 @@ tr_api_last_call = 0.0
 tr_api_backoff_until = 0.0
 tr_klines_cache = {}
 tr_klines_cache_lock = threading.RLock()
-TR_API_MIN_SPACING = max(0.35, float(os.getenv("BINANCE_TR_MIN_REQUEST_SPACING_SECONDS", "0.65")))
+TR_API_MIN_SPACING = max(1.5, float(os.getenv("BINANCE_TR_MIN_REQUEST_SPACING_SECONDS", "2.0")))
 TR_KLINES_CACHE_SECONDS = max(10, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS", "45")))
 
 app = Flask(__name__)
@@ -223,7 +223,7 @@ def public_get(path, params=None):
         wait = public_api_backoff_until - time.monotonic()
         if wait > 0:
             raise RuntimeError("Binance piyasa verisi geçici hız sınırında; yeniden denenecek.")
-        spacing = 0.12 - (time.monotonic() - public_api_last_call)
+        spacing = 0.5 - (time.monotonic() - public_api_last_call)
         if spacing > 0:
             time.sleep(spacing)
         public_api_last_call = time.monotonic()
@@ -424,7 +424,7 @@ def scan_binance_tr_market():
         # Bound REST load on the free web instance; every selected pair is verified as TR-listed.
         if not markets:
             raise RuntimeError("Binance TR'de taranabilecek aktif TRY/USDT spot paritesi bulunamadı")
-        selected = markets[:12]
+        selected = markets[:5]
         results = []
         for market in selected:
             raw_symbol = str(market["symbol"]).replace("_", "")
@@ -446,14 +446,17 @@ def scan_binance_tr_market():
             except Exception as exc:
                 log.warning("Binance TR taraması atlandı %s: %s", raw_symbol, exc)
                 response = getattr(exc, "response", None)
-                if response is not None and response.status_code in (418, 429):
+                if (response is not None and response.status_code in (418, 429)) or "hız sınırında" in str(exc).lower():
                     log.warning("Binance TR hız sınırı nedeniyle kalan semboller bu taramada atlandı.")
                     break
         results.sort(key=lambda item: item["score"], reverse=True)
         with lock:
-            state["tr_signals"] = results[:12]
-            state["tr_last_scan"] = now()
-            state["tr_scan_error"] = None
+            if results:
+                state["tr_signals"] = results[:12]
+                state["tr_last_scan"] = now()
+                state["tr_scan_error"] = None
+            else:
+                state["tr_scan_error"] = "Binance TR mum verisi alınamadı veya hız sınırı aktif; önceki sonuçlar korunuyor."
         return results
     except Exception as exc:
         with lock:
@@ -470,7 +473,7 @@ def scan_market():
                     and float(t.get("quoteVolume",0)) > 2_000_000]
         eligible.sort(key=lambda t: float(t.get("quoteVolume",0)), reverse=True)
         results = []
-        for t in eligible[:35]:
+        for t in eligible[:12]:
             sym = t["symbol"]
             try:
                 k = get_klines(sym, "15m", 120)
@@ -482,12 +485,18 @@ def scan_market():
                 time.sleep(0.04)
             except Exception as e:
                 log.warning("Tarama atlandı %s: %s", sym, e)
+                if "hız sınırında" in str(e).lower() or "rate limit" in str(e).lower():
+                    break
         results.sort(key=lambda z:z["score"], reverse=True)
         with lock:
-            state["signals"] = results[:25]
-            state["last_scan"] = now()
-            state["scan_error"] = None
-            state["market_status"] = "Piyasa verisi güncel"
+            if results:
+                state["signals"] = results[:25]
+                state["last_scan"] = now()
+                state["scan_error"] = None
+                state["market_status"] = "Piyasa verisi güncel"
+            else:
+                state["scan_error"] = "Binance mum verisi alınamadı veya hız sınırı aktif; önceki sonuçlar korunuyor."
+                state["market_status"] = "Veri bekleniyor / hız sınırı"
         return results
     except Exception as e:
         with lock:
@@ -506,7 +515,7 @@ def fast_scan_market():
                     and float(t.get("quoteVolume", 0)) > 2_000_000]
         eligible.sort(key=lambda t: float(t.get("quoteVolume", 0)), reverse=True)
         results = []
-        for ticker in eligible[:8]:
+        for ticker in eligible[:4]:
             symbol = ticker["symbol"]
             try:
                 candles = get_klines(symbol, "1m", 35)
@@ -551,11 +560,16 @@ def fast_scan_market():
                 time.sleep(0.05)
             except Exception as e:
                 log.warning("Hızlı tarama atlandı %s: %s", symbol, e)
+                if "hız sınırında" in str(e).lower() or "rate limit" in str(e).lower():
+                    break
         results.sort(key=lambda item: item["score"], reverse=True)
         with lock:
-            state["fast_signals"] = results[:10]
-            state["last_fast_scan"] = now()
-            state["fast_scan_error"] = None
+            if results:
+                state["fast_signals"] = results[:10]
+                state["last_fast_scan"] = now()
+                state["fast_scan_error"] = None
+            else:
+                state["fast_scan_error"] = "Binance mum verisi alınamadı veya hız sınırı aktif; önceki sonuçlar korunuyor."
         return results
     except Exception as e:
         with lock:
