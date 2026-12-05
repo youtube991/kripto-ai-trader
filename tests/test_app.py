@@ -338,6 +338,27 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(result[0]["lastPrice"], "65000")
         trader.ticker_24h_cache.update({"ts": 0.0, "data": []})
 
+    def test_tr_scanner_uses_exact_kline_subscription_symbols(self):
+        from unittest.mock import patch
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = {"USDTTRY", "ETHTRY", "XRPTRY"}
+        trader.tr_ws_prices.clear()
+        trader.tr_ws_prices.update({
+            "USDTTRY":{"quote_volume":100,"received_monotonic":9999999999},
+            "ETHTRY":{"quote_volume":90,"received_monotonic":9999999999},
+            "XRPTRY":{"quote_volume":80,"received_monotonic":9999999999},
+            "BTCTRY":{"quote_volume":1000,"received_monotonic":9999999999},
+        })
+        markets = [{"symbol":s,"baseAsset":s[:-3],"quoteAsset":"TRY"} for s in
+                   ("BTCTRY","USDTTRY","ETHTRY","XRPTRY")]
+        with patch.object(trader, "get_binance_tr_symbols", return_value=markets), \
+             patch.object(trader, "get_binance_tr_klines", side_effect=RuntimeError("warmup")) as klines:
+            trader.scan_binance_tr_market()
+        self.assertEqual([call.args[0] for call in klines.call_args_list],
+                         ["USDTTRY","ETHTRY","XRPTRY"])
+        trader.tr_ws_kline_symbols = set()
+        trader.tr_ws_prices.clear()
+
     def test_tr_candle_persistence_and_restore(self):
         import sqlite3
         connection = sqlite3.connect(":memory:")
