@@ -353,7 +353,7 @@ class AppSmokeTests(unittest.TestCase):
             trader.tr_ws_klines.clear()
             self.assertEqual(trader.load_tr_candle_history(["BTCTRY"]), 1)
         restored = trader.tr_ws_klines[("BTCTRY","15m")]
-        self.assertEqual(restored[0]["row"][4], "103")
+        self.assertEqual(restored[0]["row"][4], "103.0")
         self.assertTrue(restored[0]["closed"])
         connection.close()
         trader.tr_ws_klines.clear()
