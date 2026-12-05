@@ -844,8 +844,11 @@ def get_all_spot_prices(max_age=30):
     """Prefer fresh Global WebSocket marks, then shared REST/OKX snapshots."""
     now_mono = time.monotonic()
     with global_ws_prices_lock:
+        ws_snapshot = {
+            symbol: item["price"] for symbol, item in global_ws_prices.items()
+            if now_mono - item.get("received_monotonic", 0) <= 15
+        }
         ws_age = now_mono - max((item.get("received_monotonic", 0) for item in global_ws_prices.values()), default=0)
-        ws_snapshot = {symbol: item["price"] for symbol, item in global_ws_prices.items()}
         ws_updated_at = global_ws_last_event_at
     if ws_snapshot and ws_age <= 15:
         with lock:
