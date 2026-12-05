@@ -627,6 +627,25 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(len(result), 60)
         self.assertEqual(trader.market_data_sources["BTCUSDT"], "OKX (independent gateway)")
 
+    def test_tr_collector_uses_regional_tr_endpoint_and_validates_closed_bars(self):
+        old_url, old_token = trader.TR_DATA_SERVICE_URL, trader.TR_DATA_SERVICE_TOKEN
+        try:
+            trader.TR_DATA_SERVICE_URL = "https://regional-gateway.example"
+            trader.TR_DATA_SERVICE_TOKEN = "test-token"
+            now = int(__import__("time").time() * 1000)
+            current_open = (now // 900000) * 900000
+            candles = [[current_open-(60-i)*900000, "100", "101", "99", "100", "10",
+                        current_open-(59-i)*900000-1] for i in range(60)]
+            response = Mock(status_code=200)
+            response.json.return_value = {"ok":True,"candles":candles}
+            with patch.object(trader.requests, "get", return_value=response) as mocked:
+                result = trader.get_tr_collector_klines("BTCTRY", "15m", 60)
+            self.assertEqual(len(result), 60)
+            self.assertTrue(mocked.call_args.args[0].endswith("/v1/tr-klines"))
+            self.assertEqual(mocked.call_args.kwargs["headers"]["Authorization"], "Bearer test-token")
+        finally:
+            trader.TR_DATA_SERVICE_URL, trader.TR_DATA_SERVICE_TOKEN = old_url, old_token
+
 if __name__ == "__main__":
     unittest.main()
 
