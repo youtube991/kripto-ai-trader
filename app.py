@@ -1429,6 +1429,67 @@ def scan():
         flash("Piyasa taraması tamamlanamadı: " + str(reason)[:180])
     return redirect(url_for("index"))
 
+@app.get("/api/klines")
+def api_klines():
+    """Return exchange-specific historical candles for the dashboard chart."""
+    exchange_name = str(request.args.get("exchange") or "global").lower()
+    symbol = str(request.args.get("symbol") or "").replace("_", "").upper().strip()
+    interval = str(request.args.get("interval") or "15m")
+    allowed_intervals = {"1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w"}
+    try:
+        limit = min(500, max(20, int(request.args.get("limit") or 200)))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Geçersiz mum sayısı."}), 400
+    if exchange_name not in ("global", "tr") or interval not in allowed_intervals:
+        return jsonify({"ok": False, "error": "Borsa veya zaman aralığı desteklenmiyor."}), 400
+    if not symbol or len(symbol) > 30 or not symbol.isalnum():
+        return jsonify({"ok": False, "error": "Geçerli bir coin paritesi gir."}), 400
+    try:
+        source = "Binance Global"
+        if exchange_name == "global":
+            if not symbol.endswith("USDT"):
+                return jsonify({"ok": False, "error": "Global pariteleri USDT ile bitmelidir."}), 400
+            candles = get_klines(symbol, interval, limit)
+            source = market_data_sources.get(symbol, "Binance Global")
+        else:
+            # For the subscribed TR 15m pairs, charts can display the accumulating
+            # native history immediately; signal generation still independently
+            # requires 60 completed candles.
+            if interval == "15m":
+                with tr_ws_klines_lock:
+                    subscribed = symbol in tr_ws_kline_symbols
+                    history = list(tr_ws_klines.get((symbol, interval), []))
+                    age = time.monotonic() - tr_ws_kline_last_message_monotonic if tr_ws_kline_last_message_monotonic else None
+                if subscribed and age is not None and age <= 60:
+                    candles = [item["row"] for item in history[-limit:]]
+                    source = "Binance TR WebSocket"
+                else:
+                    candles = get_binance_tr_klines(symbol, interval, limit)
+                    source = "Binance TR"
+            else:
+                candles = get_binance_tr_klines(symbol, interval, limit)
+                source = "Binance TR"
+        normalized = []
+        for row in candles[-limit:]:
+            if not isinstance(row, (list, tuple)) or len(row) < 6:
+                continue
+            try:
+                normalized.append({
+                    "time": int(row[0]), "open": float(row[1]), "high": float(row[2]),
+                    "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])
+                })
+            except (TypeError, ValueError, OverflowError):
+                continue
+        if not normalized:
+            return jsonify({"ok": False, "error": "Bu parite ve zaman aralığı için geçmiş mum verisi henüz bulunamadı.",
+                            "source": source, "candles": []}), 503
+        return jsonify({"ok": True, "exchange": exchange_name, "symbol": symbol,
+                        "interval": interval, "source": source, "count": len(normalized),
+                        "candles": normalized})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)[:220], "candles": []}), 503
+
+
 @app.get("/api/prices")
 def api_prices():
     # Serve displayed coins from one shared ticker snapshot, not one request per coin.
