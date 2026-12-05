@@ -1023,6 +1023,34 @@ def start_tr_kline_websocket():
     threading.Thread(target=tr_kline_websocket_worker, daemon=True, name="binance-tr-kline-websocket").start()
 
 
+TR_DATA_SERVICE_URL = os.getenv("TR_DATA_SERVICE_URL", "").rstrip("/")
+TR_DATA_SERVICE_TOKEN = os.getenv("TR_DATA_SERVICE_TOKEN", "")
+
+
+def get_tr_collector_klines(symbol, interval="15m", limit=120):
+    """Fetch exchange-native TR candles through the separately hosted collector."""
+    if not TR_DATA_SERVICE_URL or not TR_DATA_SERVICE_TOKEN:
+        return None
+    market_symbol = str(symbol).replace("_", "").upper()
+    response = requests.get(
+        TR_DATA_SERVICE_URL + "/v1/klines",
+        params={"symbol": market_symbol, "interval": interval, "limit": min(120, max(60, int(limit)))},
+        headers={"Authorization": "Bearer " + TR_DATA_SERVICE_TOKEN},
+        timeout=18,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        raise RuntimeError("Bağımsız TR veri servisi geçerli yanıt vermedi.")
+    candles = normalize_market_klines(payload.get("candles") or [], "Binance TR Collector", interval)
+    if interval == "15m" and len(completed_market_klines(candles)) < 60:
+        raise RuntimeError("Bağımsız TR veri servisi 60 kapanmış mum eşiğini sağlayamadı.")
+    market_data_sources[market_symbol] = "Binance TR (bağımsız veri servisi)"
+    log.info("Binance TR mumları bağımsız veri servisinden alındı: %s · %s mum.",
+             market_symbol, len(completed_market_klines(candles)))
+    return candles
+
+
 def get_binance_tr_klines(symbol, interval="15m", limit=120):
     """Prefer Binance TR's own live kline stream; use REST only when no stream is subscribed."""
     global tr_api_last_call, tr_api_backoff_until
@@ -1036,10 +1064,19 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
             symbol_last_message = tr_ws_kline_symbol_last_message_monotonic.get(market_symbol)
             last_message_age = time.monotonic() - symbol_last_message if symbol_last_message else None
         if subscribed:
-            if last_message_age is None or last_message_age > 60:
-                raise RuntimeError("Binance TR WebSocket mum akışı güncel değil; eski mumlarla sinyal üretilmedi.")
             closed_history = [item for item in history if item.get("closed")]
             closed_count = len(closed_history)
+            stream_fresh = last_message_age is not None and last_message_age <= 60
+            if not stream_fresh or closed_count < 60:
+                try:
+                    collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
+                    if collector_candles:
+                        return collector_candles
+                except Exception as collector_error:
+                    log.warning("Bağımsız Binance TR veri servisi kullanılamadı (%s): %s",
+                                market_symbol, str(collector_error)[:160])
+            if not stream_fresh:
+                raise RuntimeError("Binance TR WebSocket mum akışı güncel değil; eski mumlarla sinyal üretilmedi.")
             if closed_count < 60:
                 raise RuntimeError(
                     f"Binance TR canlı mum geçmişi hazırlanıyor: {closed_count}/60 tamamlanmış 15 dk mum."
@@ -1051,6 +1088,13 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
                            for a, b in zip(recent_closed, recent_closed[1:]))):
                 raise RuntimeError("Binance TR geçmiş mumları arasında boşluk var veya son mum eski; sinyal üretilmedi.")
             return [item["row"] for item in history[-min(120, max(61, int(limit))):]]
+    try:
+        collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
+        if collector_candles:
+            return collector_candles
+    except Exception as collector_error:
+        log.warning("Bağımsız Binance TR veri servisi başarısız (%s): %s",
+                    market_symbol, str(collector_error)[:160])
     with tr_klines_cache_lock:
         cached = tr_klines_cache.get(cache_key)
         if cached and current - cached["ts"] < TR_KLINES_CACHE_SECONDS:
