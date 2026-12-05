@@ -123,6 +123,32 @@ class AppSmokeTests(unittest.TestCase):
 
 
 
+    def test_global_websocket_prices_are_parsed_and_timestamped(self):
+        trader.global_ws_prices.clear()
+        trader.global_ws_total_messages = 0
+        trader.global_ws_last_message_at = None
+        trader.global_ws_last_event_at = None
+        count = trader.update_global_websocket_prices([
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"BFUSDUSDT","c":"1.0001"},
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"BTCUSDT","c":"65000"}
+        ])
+        self.assertEqual(count, 2)
+        self.assertEqual(trader.global_ws_total_messages, 1)
+        self.assertEqual(trader.global_ws_prices["BFUSDUSDT"]["price"], 1.0001)
+        self.assertEqual(trader.global_ws_last_event_at, "2023-11-14T22:13:20+00:00")
+
+    def test_global_price_snapshot_prefers_fresh_websocket(self):
+        trader.global_ws_prices.clear()
+        trader.update_global_websocket_prices([
+            {"e":"24hrMiniTicker","E":int(__import__("time").time()*1000),"s":"BFUSDUSDT","c":"1.0002"}
+        ])
+        with patch.object(trader, "public_get", side_effect=AssertionError("REST must not be called")):
+            prices = trader.get_all_spot_prices(max_age=1)
+        self.assertEqual(prices["BFUSDUSDT"], 1.0002)
+        self.assertEqual(trader.price_cache["ticker_source"], "Binance Global WebSocket")
+        trader.global_ws_prices.clear()
+        trader.price_cache.update({"ticker_ts":0.0,"ticker_prices":{},"ticker_updated_at":None})
+
     def test_binance_tr_websocket_prices_are_parsed_and_timestamped(self):
         trader.tr_ws_prices.clear()
         trader.update_tr_websocket_prices([{"e":"24hrMiniTicker","E":1700000000000,"s":"BTC_TRY","c":"2500000"}])
