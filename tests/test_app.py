@@ -102,6 +102,7 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
         trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
+        trader.tr_ws_kline_symbol_last_message_monotonic["BTCTRY"] = trader.tr_ws_kline_last_message_monotonic
         trader.tr_klines_cache.clear()
         for i in range(20):
             trader.tr_ws_klines[("BTCTRY","15m")] = [
@@ -118,6 +119,7 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
         trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
+        trader.tr_ws_kline_symbol_last_message_monotonic["BTCTRY"] = trader.tr_ws_kline_last_message_monotonic
         history = []
         for i in range(60):
             history.append({"row":[i*900000,"100","101","99","100","10"],"closed":True})
@@ -129,6 +131,21 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(result[-1][0], 60*900000)
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = set()
+
+    def test_tr_kline_freshness_is_checked_per_symbol(self):
+        import time
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = {"BTCTRY", "ETHTRY"}
+        trader.tr_ws_kline_symbol_last_message_monotonic = {"BTCTRY": time.monotonic()-120, "ETHTRY": time.monotonic()}
+        trader.tr_ws_klines[("BTCTRY","15m")] = [
+            {"row":[i*900000,"100","101","99","100","10"],"closed":True} for i in range(60)
+        ]
+        with patch.object(trader.requests, "get", side_effect=AssertionError("REST must not be called")):
+            with self.assertRaisesRegex(RuntimeError, "akışı güncel değil"):
+                trader.get_binance_tr_klines("BTCTRY","15m",120)
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = set()
+        trader.tr_ws_kline_symbol_last_message_monotonic = {}
 
     def test_binance_tr_klines_raw_list_response_is_cached(self):
         trader.tr_klines_cache.clear()
@@ -321,6 +338,62 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(result[0]["lastPrice"], "65000")
         trader.ticker_24h_cache.update({"ts": 0.0, "data": []})
 
+    def test_tr_candle_persistence_and_restore(self):
+        import sqlite3
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        connection.execute("""CREATE TABLE market_candles (
+            symbol TEXT NOT NULL, interval TEXT NOT NULL, open_time INTEGER NOT NULL,
+            open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
+            close REAL NOT NULL, volume REAL NOT NULL, closed INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY(symbol, interval, open_time))""")
+        candle = {"row":[1700000000000,"100","105","99","103","250"],"closed":True}
+        with patch.object(trader, "db", return_value=connection):
+            trader.persist_tr_candle("BTCTRY", "15m", candle)
+            trader.tr_ws_klines.clear()
+            self.assertEqual(trader.load_tr_candle_history(["BTCTRY"]), 1)
+        restored = trader.tr_ws_klines[("BTCTRY","15m")]
+        self.assertEqual(restored[0]["row"][4], "103.0")
+        self.assertTrue(restored[0]["closed"])
+        connection.close()
+        trader.tr_ws_klines.clear()
+
+    def test_tr_rest_backfill_populates_native_history_once(self):
+        trader.tr_ws_klines.clear()
+        trader.tr_backfill_attempted.clear()
+        trader.tr_api_backoff_until = 0
+        trader.tr_api_last_call = 0
+        rows = [[1700000000000+i*900000,"100","105","99","103","250"] for i in range(65)]
+        response = type("Response", (), {
+            "status_code":200, "headers":{},
+            "json":lambda self: rows,
+            "raise_for_status":lambda self: None
+        })()
+        with patch.object(trader.requests, "get", return_value=response) as request, \
+             patch.object(trader, "persist_tr_candle") as persist, \
+             patch.object(trader.time, "sleep"):
+            trader.backfill_tr_candles_once(["BTCTRY"])
+            trader.backfill_tr_candles_once(["BTCTRY"])
+        request.assert_called_once()
+        self.assertEqual(len(trader.tr_ws_klines[("BTCTRY","15m")]), 65)
+        self.assertEqual(sum(1 for item in trader.tr_ws_klines[("BTCTRY","15m")] if item["closed"]), 64)
+        self.assertEqual(persist.call_count, 64)
+        trader.tr_ws_klines.clear()
+        trader.tr_backfill_attempted.clear()
+
+    def test_tr_websocket_persists_only_closed_candles(self):
+        trader.tr_ws_klines.clear()
+        with patch.object(trader, "persist_tr_candle") as persist:
+            open_message = {"e":"kline","s":"BTCTRY","k":{"i":"15m","t":1700000000000,
+                "o":"100","h":"105","l":"99","c":"103","v":"250","x":False}}
+            close_message = {"e":"kline","s":"BTCTRY","k":{"i":"15m","t":1700000000000,
+                "o":"100","h":"106","l":"99","c":"104","v":"300","x":True}}
+            self.assertEqual(trader.update_tr_websocket_klines(open_message), 1)
+            persist.assert_not_called()
+            self.assertEqual(trader.update_tr_websocket_klines(close_message), 1)
+            persist.assert_called_once()
+        trader.tr_ws_klines.clear()
+
     def test_historical_chart_endpoint_returns_exchange_specific_candles(self):
         sample = [[1700000000000, "100", "105", "99", "103", "250"]]
         with patch.object(trader, "get_klines", return_value=sample), \
@@ -338,6 +411,7 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
         trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
+        trader.tr_ws_kline_symbol_last_message_monotonic["BTCTRY"] = trader.tr_ws_kline_last_message_monotonic
         trader.tr_ws_klines[("BTCTRY", "15m")] = [
             {"row": [1700000000000, "100", "105", "99", "103", "250"], "closed": True}
         ]

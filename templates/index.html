@@ -441,6 +441,7 @@
     canvas.width=width*ratio;canvas.height=height*ratio;
     const ctx=canvas.getContext("2d");ctx.scale(ratio,ratio);ctx.clearRect(0,0,width,height);
     const left=68,right=16,top=18,priceBottom=height-78,volumeBottom=height-22;
+    canvas.dataset.candles=JSON.stringify(candles);
     const values=candles.map(c=>c.close), min=Math.min(...values), max=Math.max(...values);
     const spread=Math.max(max-min,Math.abs(max)*0.0001,0.00000001), low=min-spread*.08, high=max+spread*.08;
     ctx.font="11px system-ui";ctx.strokeStyle="#29384d";ctx.fillStyle="#9aa9bd";ctx.lineWidth=1;

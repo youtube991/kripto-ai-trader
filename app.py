@@ -76,8 +76,11 @@ tr_ws_kline_connected = False
 tr_ws_kline_last_message_at = None
 tr_ws_kline_last_message_monotonic = 0.0
 tr_ws_kline_total_messages = 0
+tr_ws_kline_symbol_last_message_monotonic = {}
 tr_ws_kline_thread_started = False
 tr_ws_kline_thread_lock = threading.RLock()
+tr_backfill_attempted = set()
+tr_backfill_lock = threading.RLock()
 
 app = Flask(__name__)
 app.secret_key = APP_SECRET
@@ -166,6 +169,12 @@ def init_db():
                 status TEXT NOT NULL, mode TEXT NOT NULL, opened_at TEXT NOT NULL, closed_at TEXT, reason TEXT)""")
             c.execute("""CREATE TABLE IF NOT EXISTS equity (
                 id BIGSERIAL PRIMARY KEY, ts TEXT NOT NULL, balance DOUBLE PRECISION NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS market_candles (
+                symbol TEXT NOT NULL, interval TEXT NOT NULL, open_time BIGINT NOT NULL,
+                open DOUBLE PRECISION NOT NULL, high DOUBLE PRECISION NOT NULL,
+                low DOUBLE PRECISION NOT NULL, close DOUBLE PRECISION NOT NULL,
+                volume DOUBLE PRECISION NOT NULL, closed BOOLEAN NOT NULL DEFAULT TRUE,
+                PRIMARY KEY(symbol, interval, open_time))""")
             for name, typ in [("high_water","DOUBLE PRECISION"),("trailing_stop","DOUBLE PRECISION"),("entry_fee","DOUBLE PRECISION DEFAULT 0"),("exit_fee","DOUBLE PRECISION DEFAULT 0"),("entry_order_id","TEXT"),("exit_order_id","TEXT"),("last_checked_at","TEXT"),("peak_pnl_pct","DOUBLE PRECISION DEFAULT 0"),("exchange","TEXT NOT NULL DEFAULT 'global'"),("quote_asset","TEXT NOT NULL DEFAULT 'USDT'")]:
                 c.execute(f"ALTER TABLE trades ADD COLUMN IF NOT EXISTS {name} {typ}")
             c.execute("CREATE INDEX IF NOT EXISTS idx_trades_portfolio_status ON trades(exchange,quote_asset,status)")
@@ -203,6 +212,11 @@ def init_db():
                 opened_at TEXT NOT NULL, closed_at TEXT, reason TEXT)""")
             c.execute("""CREATE TABLE IF NOT EXISTS equity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, balance REAL NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS market_candles (
+                symbol TEXT NOT NULL, interval TEXT NOT NULL, open_time INTEGER NOT NULL,
+                open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
+                close REAL NOT NULL, volume REAL NOT NULL, closed INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY(symbol, interval, open_time))""")
             existing = {row["name"] for row in c.execute("PRAGMA table_info(trades)").fetchall()}
             for name, typ in [("high_water","REAL"),("trailing_stop","REAL"),("entry_fee","REAL DEFAULT 0"),("exit_fee","REAL DEFAULT 0"),("entry_order_id","TEXT"),("exit_order_id","TEXT"),("last_checked_at","TEXT"),("peak_pnl_pct","REAL DEFAULT 0"),("exchange","TEXT NOT NULL DEFAULT 'global'"),("quote_asset","TEXT NOT NULL DEFAULT 'USDT'")]:
                 if name not in existing:
@@ -624,6 +638,112 @@ def get_binance_tr_symbols():
     return symbols
 
 
+def persist_tr_candle(symbol, interval, item):
+    """Persist only completed exchange-native candles so restarts do not erase warmup history."""
+    row = item["row"] if isinstance(item, dict) else item
+    with db() as c:
+        c.execute("""INSERT INTO market_candles
+            (symbol, interval, open_time, open, high, low, close, volume, closed)
+            VALUES(?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(symbol, interval, open_time) DO UPDATE SET
+            open=excluded.open, high=excluded.high, low=excluded.low,
+            close=excluded.close, volume=excluded.volume, closed=excluded.closed""",
+            (str(symbol).upper(), str(interval), int(row[0]), float(row[1]), float(row[2]),
+             float(row[3]), float(row[4]), float(row[5]), True))
+
+
+def load_tr_candle_history(symbols):
+    """Restore recent TR-native completed candles from the persistent database."""
+    restored = 0
+    with db() as c:
+        for symbol in symbols:
+            rows = c.execute("""SELECT open_time, open, high, low, close, volume
+                FROM market_candles WHERE symbol=? AND interval=? AND closed=TRUE
+                ORDER BY open_time DESC LIMIT 121""", (str(symbol).upper(), "15m")).fetchall()
+            history = [{
+                "row": [int(row["open_time"]), str(row["open"]), str(row["high"]),
+                        str(row["low"]), str(row["close"]), str(row["volume"])],
+                "closed": True
+            } for row in reversed(rows)]
+            if history:
+                with tr_ws_klines_lock:
+                    tr_ws_klines[(str(symbol).upper(), "15m")] = history
+                restored += len(history)
+    if restored:
+        log.info("Binance TR geçmişi kalıcı veritabanından geri yüklendi: %s tamamlanmış mum.", restored)
+    return restored
+
+
+def backfill_tr_candles_once(symbols):
+    """Make one paced official Binance TR REST backfill attempt per symbol; never loop on 418/429."""
+    global tr_api_last_call, tr_api_backoff_until
+    for symbol in symbols:
+        market_symbol = str(symbol).replace("_", "").upper()
+        with tr_backfill_lock:
+            if market_symbol in tr_backfill_attempted:
+                continue
+        with tr_ws_klines_lock:
+            existing = list(tr_ws_klines.get((market_symbol, "15m"), []))
+        if sum(1 for item in existing if item.get("closed")) >= 60:
+            with tr_backfill_lock:
+                tr_backfill_attempted.add(market_symbol)
+            continue
+        with tr_api_lock:
+            wait = tr_api_backoff_until - time.monotonic()
+            if wait > 0:
+                log.warning("Binance TR geçmiş mum doldurma bekletildi: API bekleme süresi %s saniye.", int(wait))
+                return
+            spacing = TR_API_MIN_SPACING - (time.monotonic() - tr_api_last_call)
+            if spacing > 0:
+                time.sleep(spacing)
+            tr_api_last_call = time.monotonic()
+        with tr_backfill_lock:
+            tr_backfill_attempted.add(market_symbol)
+        try:
+            response = requests.get(BINANCE_TR_KLINES_URL,
+                params={"symbol": market_symbol, "interval": "15m", "limit": 120}, timeout=15)
+            if response.status_code in (418, 429):
+                retry_after = response.headers.get("Retry-After")
+                try:
+                    delay = max(1, int(float(retry_after))) if retry_after else (900 if response.status_code == 418 else 60)
+                except (TypeError, ValueError):
+                    delay = 900 if response.status_code == 418 else 60
+                with tr_api_lock:
+                    tr_api_backoff_until = max(tr_api_backoff_until, time.monotonic() + delay)
+                log.warning("Binance TR geçmiş mum doldurma HTTP %s; REST denemeleri %s saniye durduruldu, WebSocket biriktirmeye devam edecek.", response.status_code, delay)
+                return
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, list):
+                rows = payload
+            elif isinstance(payload, dict):
+                if payload.get("code") not in (0, "0", None):
+                    raise RuntimeError("Binance TR geçmiş mum yanıt kodu başarısız")
+                rows = payload.get("data") or []
+            else:
+                raise RuntimeError("Binance TR geçmiş mum yanıt biçimi geçersiz")
+            if not isinstance(rows, list):
+                raise RuntimeError("Binance TR geçmiş mum listesi geçersiz")
+            normalized = []
+            recent_rows = rows[-121:]
+            for index, raw in enumerate(recent_rows):
+                if not isinstance(raw, (list, tuple)) or len(raw) < 6:
+                    continue
+                row = [int(raw[0]), str(raw[1]), str(raw[2]), str(raw[3]), str(raw[4]), str(raw[5])]
+                if row[0] <= 0 or min(float(row[1]), float(row[2]), float(row[3]), float(row[4])) <= 0:
+                    continue
+                item = {"row": row, "closed": index < len(recent_rows) - 1}
+                normalized.append(item)
+                if item["closed"]:
+                    persist_tr_candle(market_symbol, "15m", item)
+            with tr_ws_klines_lock:
+                tr_ws_klines[(market_symbol, "15m")] = normalized
+            closed_count = sum(1 for item in normalized if item["closed"])
+            log.info("Binance TR resmî REST geçmişi alındı: %s · %s/60 kapanmış mum.", market_symbol, closed_count)
+        except Exception as exc:
+            log.warning("Binance TR geçmiş mum doldurma başarısız (%s): %s; resmî WebSocket biriktirmesi sürecek.", market_symbol, str(exc)[:180])
+
+
 def update_tr_websocket_klines(message):
     """Maintain a rolling, exchange-native candle cache from Binance TR's official kline stream."""
     global tr_ws_kline_last_message_at, tr_ws_kline_last_message_monotonic, tr_ws_kline_total_messages
@@ -660,7 +780,13 @@ def update_tr_websocket_klines(message):
                 del history[:-121]
             tr_ws_kline_last_message_at = now()
             tr_ws_kline_last_message_monotonic = time.monotonic()
+            tr_ws_kline_symbol_last_message_monotonic[symbol] = tr_ws_kline_last_message_monotonic
             tr_ws_kline_total_messages += 1
+        if item["closed"]:
+            try:
+                persist_tr_candle(symbol, interval, item)
+            except Exception as persist_error:
+                log.warning("Binance TR kapanmış mumu kalıcı veritabanına yazamadı (%s): %s", symbol, str(persist_error)[:160])
         return 1
     except Exception as exc:
         log.warning("Binance TR WebSocket mum mesajı çözümlenemedi: %s", exc)
@@ -722,6 +848,8 @@ def tr_kline_websocket_worker():
             with tr_ws_klines_lock:
                 tr_ws_kline_symbols.clear()
                 tr_ws_kline_symbols.update(s.upper() for s in symbols)
+            load_tr_candle_history(symbols)
+            backfill_tr_candles_once(symbols)
 
             def on_open(ws):
                 nonlocal delay
@@ -770,7 +898,8 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
         with tr_ws_klines_lock:
             subscribed = market_symbol in tr_ws_kline_symbols
             history = list(tr_ws_klines.get((market_symbol, interval), []))
-            last_message_age = time.monotonic() - tr_ws_kline_last_message_monotonic if tr_ws_kline_last_message_monotonic else None
+            symbol_last_message = tr_ws_kline_symbol_last_message_monotonic.get(market_symbol)
+            last_message_age = time.monotonic() - symbol_last_message if symbol_last_message else None
         if subscribed:
             if last_message_age is None or last_message_age > 60:
                 raise RuntimeError("Binance TR WebSocket mum akışı güncel değil; eski mumlarla sinyal üretilmedi.")
@@ -1459,7 +1588,8 @@ def api_klines():
                 with tr_ws_klines_lock:
                     subscribed = symbol in tr_ws_kline_symbols
                     history = list(tr_ws_klines.get((symbol, interval), []))
-                    age = time.monotonic() - tr_ws_kline_last_message_monotonic if tr_ws_kline_last_message_monotonic else None
+                    symbol_last_message = tr_ws_kline_symbol_last_message_monotonic.get(symbol)
+                    age = time.monotonic() - symbol_last_message if symbol_last_message else None
                 if subscribed and age is not None and age <= 60:
                     candles = [item["row"] for item in history[-limit:]]
                     source = "Binance TR WebSocket"
@@ -1526,6 +1656,10 @@ def api_status():
             if tr_ws_kline_last_message_monotonic else None
         )
         tr_kline_total_messages_snapshot = tr_ws_kline_total_messages
+        tr_kline_symbol_ages = {
+            symbol: round(max(0, time.monotonic() - received), 1)
+            for symbol, received in tr_ws_kline_symbol_last_message_monotonic.items()
+        }
         tr_kline_connected_snapshot = tr_ws_kline_connected
     with tr_ws_prices_lock:
         tr_cached_symbols = list(tr_ws_prices.keys())
@@ -1563,6 +1697,7 @@ def api_status():
                         "tr_kline_websocket_message_age_seconds": tr_kline_message_age_snapshot,
                         "tr_kline_websocket_total_messages": tr_kline_total_messages_snapshot,
                         "tr_kline_websocket_symbols": tr_kline_symbols_snapshot,
+                        "tr_kline_websocket_symbol_message_age_seconds": tr_kline_symbol_ages,
                         "tr_kline_websocket_closed_candles": tr_kline_closed_counts,
                         "tr_websocket_last_message_at": tr_message_at,
                         "tr_websocket_last_event_at": tr_event_at,
