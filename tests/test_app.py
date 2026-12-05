@@ -341,6 +341,29 @@ class AppSmokeTests(unittest.TestCase):
         connection.close()
         trader.tr_ws_klines.clear()
 
+    def test_tr_rest_backfill_populates_native_history_once(self):
+        trader.tr_ws_klines.clear()
+        trader.tr_backfill_attempted.clear()
+        trader.tr_api_backoff_until = 0
+        trader.tr_api_last_call = 0
+        rows = [[1700000000000+i*900000,"100","105","99","103","250"] for i in range(65)]
+        response = type("Response", (), {
+            "status_code":200, "headers":{},
+            "json":lambda self: rows,
+            "raise_for_status":lambda self: None
+        })()
+        with patch.object(trader.requests, "get", return_value=response) as request, \\
+             patch.object(trader, "persist_tr_candle") as persist, \\
+             patch.object(trader.time, "sleep"):
+            trader.backfill_tr_candles_once(["BTCTRY"])
+            trader.backfill_tr_candles_once(["BTCTRY"])
+        request.assert_called_once()
+        self.assertEqual(len(trader.tr_ws_klines[("BTCTRY","15m")]), 65)
+        self.assertEqual(sum(1 for item in trader.tr_ws_klines[("BTCTRY","15m")] if item["closed"]), 64)
+        self.assertEqual(persist.call_count, 64)
+        trader.tr_ws_klines.clear()
+        trader.tr_backfill_attempted.clear()
+
     def test_tr_websocket_persists_only_closed_candles(self):
         trader.tr_ws_klines.clear()
         with patch.object(trader, "persist_tr_candle") as persist:
