@@ -1395,6 +1395,15 @@ def api_status():
         global_message_age = max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(global_message_at.replace("Z","+00:00"))).total_seconds()) if global_message_at else None
     except Exception:
         global_message_age = None
+    with tr_ws_klines_lock:
+        tr_kline_symbols_snapshot = sorted(tr_ws_kline_symbols)
+        tr_kline_closed_counts = {
+            symbol: sum(1 for item in history if item.get("closed"))
+            for (symbol, interval), history in tr_ws_klines.items() if interval == "15m"
+        }
+        tr_kline_last_message_snapshot = tr_ws_kline_last_message_at
+        tr_kline_total_messages_snapshot = tr_ws_kline_total_messages
+        tr_kline_connected_snapshot = tr_ws_kline_connected
     with tr_ws_prices_lock:
         tr_cached_symbols = list(tr_ws_prices.keys())
         tr_message_at = tr_ws_last_message_at
@@ -1426,10 +1435,11 @@ def api_status():
                         "global_websocket_total_messages": global_message_count,
                         "global_websocket_symbols_cached": len(global_cached_symbols),
                         "tr_websocket_connected": tr_ws_connected,
-                        "tr_kline_websocket_connected": tr_ws_kline_connected,
-                        "tr_kline_websocket_last_message_at": tr_ws_kline_last_message_at,
-                        "tr_kline_websocket_total_messages": tr_ws_kline_total_messages,
-                        "tr_kline_websocket_symbols": sorted(tr_ws_kline_symbols),
+                        "tr_kline_websocket_connected": tr_kline_connected_snapshot,
+                        "tr_kline_websocket_last_message_at": tr_kline_last_message_snapshot,
+                        "tr_kline_websocket_total_messages": tr_kline_total_messages_snapshot,
+                        "tr_kline_websocket_symbols": tr_kline_symbols_snapshot,
+                        "tr_kline_websocket_closed_candles": tr_kline_closed_counts,
                         "tr_websocket_last_message_at": tr_message_at,
                         "tr_websocket_last_event_at": tr_event_at,
                         "tr_websocket_message_age_seconds": round(tr_message_age, 1) if tr_message_age is not None else None,
