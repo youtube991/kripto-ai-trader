@@ -513,5 +513,33 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_backfill_attempted.clear()
         trader.tr_api_backoff_until = 0
 
+
+    def test_okx_public_get_caches_successful_market_snapshot(self):
+        trader.okx_response_cache.clear()
+        trader.okx_backoff_until = 0
+        response = Mock(status_code=200)
+        response.json.return_value = {"code": "0", "data": [{"instId": "BTC-USDT"}]}
+        with patch.object(trader.requests, "get", return_value=response) as request:
+            first = trader.okx_public_get("/market/tickers", {"instType": "SPOT"})
+            second = trader.okx_public_get("/market/tickers", {"instType": "SPOT"})
+        self.assertEqual(first, second)
+        request.assert_called_once()
+        trader.okx_response_cache.clear()
+
+    def test_market_status_reports_zero_candles_for_unwarmed_subscribed_pair(self):
+        trader.tr_ws_kline_symbols = {"BTCTRY", "ETHTRY"}
+        trader.tr_ws_klines.clear()
+        response = trader.app.test_client().get(
+            "/api/status",
+            headers={"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()},
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["tr_kline_websocket_closed_candles"]["BTCTRY"], 0)
+        self.assertEqual(payload["tr_kline_websocket_closed_candles"]["ETHTRY"], 0)
+        self.assertIn("okx_api_cooldown_active", payload)
+        self.assertIn("global_candle_data_sources", payload)
+        trader.tr_ws_kline_symbols = set()
+
 if __name__ == "__main__":
     unittest.main()
