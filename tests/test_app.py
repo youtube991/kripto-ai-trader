@@ -680,7 +680,9 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_api_last_call = 0.0
         trader.tr_api_backoff_until = 0.0
         response = Mock(status_code=200)
-        response.json.return_value = {"symbol": "OPTRY", "price": "3.162"}
+        response.json.return_value = {"code": 0, "data": [{
+            "id": 123, "price": "3.162", "time": int(__import__("time").time() * 1000)
+        }]}
         try:
             with patch.object(trader.requests, "get", return_value=response) as request, \
                  patch.object(trader.time, "sleep"):
@@ -689,8 +691,8 @@ class AppSmokeTests(unittest.TestCase):
             self.assertIn("sembol bazlı", source)
             self.assertTrue(updated_at)
             request.assert_called_once_with(
-                trader.BINANCE_TR_KLINES_URL.rsplit("/", 1)[0] + "/ticker/price",
-                params={"symbol": "OPTRY"}, timeout=12
+                trader.BINANCE_TR_KLINES_URL.replace("/api/v1/klines", "/api/v3/trades"),
+                params={"symbol": "OPTRY", "limit": 1}, timeout=12
             )
         finally:
             trader.tr_api_last_call = old_last_call
