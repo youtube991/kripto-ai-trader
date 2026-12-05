@@ -1,0 +1,242 @@
+"""Hybrid market decision engine: LightGBM probabilities + optional Ollama explanation.
+
+The model is deliberately conservative: it only produces research signals. The
+existing independent risk manager remains authoritative for every paper entry.
+"""
+import os
+import threading
+import time
+from datetime import datetime, timezone
+
+FEATURE_NAMES = (
+    "ret_1", "ret_3", "ret_6", "ret_12",
+    "rsi_14", "ema9_21_pct", "ema21_50_pct", "macd_pct",
+    "volume_ratio", "atr_pct", "range_pct", "body_pct",
+)
+LABEL_NAMES = {0: "DOWN", 1: "SIDEWAYS", 2: "UP"}
+LABEL_THRESHOLDS = ( -0.005, 0.005 )  # 1h forward return; leaves room for fees/slippage
+MODEL_PATH = os.getenv("AI_MODEL_PATH", "/tmp/kripto_ai_lightgbm.txt")
+_MODEL = None
+_MODEL_MTIME = None
+_MODEL_LOCK = threading.RLock()
+
+
+def _ema(values, period):
+    alpha = 2.0 / (period + 1.0)
+    result = values[0]
+    for value in values[1:]:
+        result = alpha * value + (1.0 - alpha) * result
+    return result
+
+
+def feature_vector(candles, end_index=None):
+    """Create features using candles available at the decision timestamp only."""
+    end = len(candles) if end_index is None else min(len(candles), end_index + 1)
+    rows = candles[:end]
+    if len(rows) < 55:
+        raise ValueError("En az 55 kapanmış mum gerekli")
+    closes = [float(row[4]) for row in rows]
+    highs = [float(row[2]) for row in rows]
+    lows = [float(row[3]) for row in rows]
+    volumes = [float(row[5]) for row in rows]
+    last = closes[-1]
+    if last <= 0:
+        raise ValueError("Geçersiz kapanış fiyatı")
+
+    def ret(period):
+        return (last / closes[-1-period] - 1.0) * 100.0
+
+    gains, losses = [], []
+    for before, after in zip(closes[-15:-1], closes[-14:]):
+        delta = after - before
+        gains.append(max(delta, 0.0))
+        losses.append(max(-delta, 0.0))
+    avg_gain = sum(gains) / 14.0
+    avg_loss = sum(losses) / 14.0
+    rsi = 100.0 if avg_loss == 0 and avg_gain else (50.0 if avg_loss == 0 else 100.0 - 100.0/(1.0 + avg_gain/avg_loss))
+
+    ema9 = _ema(closes[-60:], 9)
+    ema21 = _ema(closes[-60:], 21)
+    ema50 = _ema(closes[-60:], 50)
+    fast_series = []
+    slow_series = []
+    for i in range(len(closes[-60:])):
+        window = closes[-60:][:i+1]
+        fast_series.append(_ema(window, 12))
+        slow_series.append(_ema(window, 26))
+    macd_values = [a-b for a, b in zip(fast_series, slow_series)]
+    macd_signal = _ema(macd_values, 9)
+    avg_volume = sum(volumes[-21:-1]) / 20.0
+    volume_ratio = volumes[-1] / avg_volume if avg_volume > 0 else 1.0
+    true_ranges = []
+    for i in range(max(1, len(rows)-14), len(rows)):
+        true_ranges.append(max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1])))
+    atr_pct = (sum(true_ranges)/max(1, len(true_ranges))) / last * 100.0
+    return [
+        ret(1), ret(3), ret(6), ret(12), rsi,
+        (ema9/ema21-1.0)*100.0 if ema21 else 0.0,
+        (ema21/ema50-1.0)*100.0 if ema50 else 0.0,
+        (macd_values[-1]-macd_signal)/last*100.0,
+        min(10.0, max(0.0, volume_ratio)),
+        atr_pct,
+        (highs[-1]-lows[-1])/last*100.0,
+        (closes[-1]-float(rows[-1][1]))/last*100.0,
+    ]
+
+
+def build_training_rows(candle_sets, horizon=4, step=3):
+    """Return timestamp-sorted samples; future candles are used only for labels."""
+    samples = []
+    for symbol, candles in candle_sets:
+        if len(candles) < 100:
+            continue
+        for index in range(55, len(candles)-horizon, step):
+            try:
+                features = feature_vector(candles, index)
+                current = float(candles[index][4])
+                future = float(candles[index+horizon][4])
+                if current <= 0:
+                    continue
+                forward_return = future/current - 1.0
+                label = 2 if forward_return >= LABEL_THRESHOLDS[1] else (0 if forward_return <= LABEL_THRESHOLDS[0] else 1)
+                timestamp = int(candles[index][0]) if candles[index][0] is not None else index
+                samples.append((timestamp, features, label))
+            except (ValueError, TypeError, IndexError, ZeroDivisionError):
+                continue
+    samples.sort(key=lambda item: item[0])
+    return samples
+
+
+def _load_model():
+    global _MODEL, _MODEL_MTIME
+    try:
+        mtime = os.path.getmtime(MODEL_PATH)
+    except OSError:
+        return None
+    with _MODEL_LOCK:
+        if _MODEL is None or _MODEL_MTIME != mtime:
+            try:
+                import lightgbm as lgb
+                _MODEL = lgb.Booster(model_file=MODEL_PATH)
+                _MODEL_MTIME = mtime
+            except Exception:
+                _MODEL = None
+                _MODEL_MTIME = None
+    return _MODEL
+
+
+def model_status():
+    model = _load_model()
+    return {
+        "ready": model is not None,
+        "model": "LightGBM",
+        "model_path": MODEL_PATH,
+        "trained_at": datetime.fromtimestamp(os.path.getmtime(MODEL_PATH), timezone.utc).isoformat() if model else None,
+        "llama_configured": bool(os.getenv("OLLAMA_BASE_URL")),
+        "llama_model": os.getenv("OLLAMA_MODEL", "llama3.2:3b"),
+        "persistence_note": "Model dosyası bu sunucunun geçici diskinde; yeniden başlatmada kaybolabilir." if model else "Henüz eğitilmiş model yok.",
+    }
+
+
+def predict_market(candles):
+    model = _load_model()
+    if model is None:
+        return None
+    try:
+        vector = feature_vector(candles)
+        probabilities = model.predict([vector])
+        values = probabilities[0] if len(probabilities) else []
+        if len(values) != 3:
+            return None
+        probs = {LABEL_NAMES[i]: round(float(values[i]), 4) for i in range(3)}
+        up, down = probs["UP"], probs["DOWN"]
+        decision = "BUY" if up >= 0.55 and down <= 0.25 else ("AVOID" if down >= 0.55 else "WAIT")
+        return {
+            "decision": decision,
+            "class": LABEL_NAMES[max(range(3), key=lambda i: values[i])],
+            "confidence": round(max(float(v) for v in values), 4),
+            "probabilities": probs,
+            "horizon": "1 saat",
+            "model": "LightGBM",
+        }
+    except Exception:
+        return None
+
+
+def train_model(samples, model_path=None):
+    """Chronological 70/15/15 train/validation/test; never shuffle time-series rows."""
+    global _MODEL, _MODEL_MTIME
+    if len(samples) < 300:
+        raise ValueError("Eğitim için en az 300 etiketli örnek gerekli")
+    split_train = int(len(samples) * 0.70)
+    split_valid = int(len(samples) * 0.85)
+    train, valid, test = samples[:split_train], samples[split_train:split_valid], samples[split_valid:]
+    counts = {label: sum(1 for _, _, y in train if y == label) for label in (0, 1, 2)}
+    if min(counts.values()) < 15:
+        raise ValueError("Eğitim verisinde üç piyasa sınıfı da yeterli sayıda bulunmalı")
+    try:
+        import lightgbm as lgb
+    except ImportError as exc:
+        raise RuntimeError("LightGBM kurulu değil; requirements kurulumu gerekli") from exc
+
+    x_train = [row[1] for row in train]
+    y_train = [row[2] for row in train]
+    x_valid = [row[1] for row in valid]
+    y_valid = [row[2] for row in valid]
+    x_test = [row[1] for row in test]
+    y_test = [row[2] for row in test]
+    train_set = lgb.Dataset(x_train, label=y_train, feature_name=list(FEATURE_NAMES))
+    valid_set = lgb.Dataset(x_valid, label=y_valid, reference=train_set, feature_name=list(FEATURE_NAMES))
+    model = lgb.train(
+        {"objective":"multiclass", "num_class":3, "metric":"multi_logloss",
+         "learning_rate":0.04, "num_leaves":15, "max_depth":5,
+         "min_data_in_leaf":25, "lambda_l2":2.0, "feature_fraction":0.9,
+         "verbosity":-1, "num_threads":2, "seed":42},
+        train_set, num_boost_round=240, valid_sets=[valid_set],
+        callbacks=[lgb.early_stopping(25, verbose=False), lgb.log_evaluation(0)]
+    )
+    predictions = model.predict(x_test, num_iteration=model.best_iteration)
+    predicted_labels = [max(range(3), key=lambda i: row[i]) for row in predictions]
+    accuracy = sum(1 for actual, predicted in zip(y_test, predicted_labels) if actual == predicted) / max(1, len(y_test))
+    path = model_path or MODEL_PATH
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    temp_path = path + ".tmp"
+    model.save_model(temp_path)
+    os.replace(temp_path, path)
+    with _MODEL_LOCK:
+        _MODEL = model
+        _MODEL_MTIME = os.path.getmtime(path)
+    return {
+        "ready": True, "model": "LightGBM", "samples": len(samples),
+        "train_samples": len(train), "validation_samples": len(valid), "test_samples": len(test),
+        "test_accuracy": round(accuracy, 4), "class_counts_train": counts,
+        "best_iteration": int(model.best_iteration or 0),
+        "trained_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def ollama_explain(signal, timeout=18):
+    """Optional local/private Ollama bridge. No endpoint is called unless configured."""
+    import requests
+    base_url = os.getenv("OLLAMA_BASE_URL", "").rstrip("/")
+    if not base_url:
+        return {"available": False, "reason": "OLLAMA_BASE_URL yapılandırılmamış"}
+    model = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
+    prompt = (
+        "Türkçe ve kısa cevap ver. Aşağıdaki kripto piyasa verisini yorumla. "
+        "Kesinlik veya kâr garantisi verme; eksik veri varsa belirt. "
+        "Sadece BUY, WAIT veya AVOID önerilerinden birini seç ve gerekçelendir. "
+        "Bu çıktı tek başına emir yetkisi değildir. Veri: " + str(signal)[:5000]
+    )
+    try:
+        response = requests.post(
+            base_url + "/api/generate",
+            json={"model": model, "prompt": prompt, "stream": False},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        return {"available": True, "model": model, "explanation": str(payload.get("response", ""))[:3000]}
+    except Exception as exc:
+        return {"available": False, "reason": str(exc)[:240]}
