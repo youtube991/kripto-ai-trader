@@ -47,6 +47,9 @@ tr_api_last_call = 0.0
 tr_api_backoff_until = 0.0
 tr_klines_cache = {}
 tr_klines_cache_lock = threading.RLock()
+# Position-only quote cache; isolated from scanner snapshots and short-lived by design.
+tr_symbol_price_cache = {}
+tr_symbol_price_cache_lock = threading.RLock()
 TR_API_MIN_SPACING = max(1.5, float(os.getenv("BINANCE_TR_MIN_REQUEST_SPACING_SECONDS", "2.0")))
 TR_KLINES_CACHE_SECONDS = max(60, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS", "300")))
 # Subscribe more than a handful of liquid TR markets so candle history warms in parallel.
@@ -1467,25 +1470,128 @@ def get_all_spot_prices(max_age=30):
         return stale
 
 
+
+def get_global_symbol_price(symbol):
+    """Resolve a single position mark even when the all-symbol WS snapshot omits it."""
+    key = str(symbol or "").replace("_", "").upper()
+    if not key:
+        raise RuntimeError("Global pozisyon sembolü boş.")
+    current = time.monotonic()
+    with global_ws_prices_lock:
+        item = global_ws_prices.get(key)
+        if item and current - item.get("received_monotonic", 0) <= 15:
+            return float(item["price"]), item.get("updated_at") or now(), "Binance Global WebSocket"
+    errors = []
+    try:
+        row = public_get("/api/v3/ticker/price", {"symbol": key})
+        if isinstance(row, dict) and str(row.get("symbol") or key).upper() == key:
+            price = float(row.get("price") or 0)
+            if price > 0:
+                return price, now(), "Binance Global REST (sembol bazlı)"
+        raise RuntimeError("Binance Global sembol bazlı ticker geçersiz.")
+    except Exception as exc:
+        errors.append(f"Binance: {str(exc)[:100]}")
+    try:
+        payload = _market_gateway_get(GLOBAL_DATA_SERVICE_URL + "/v1/tickers", {}, GLOBAL_DATA_SERVICE_TOKEN)
+        rows = payload.get("tickers") or []
+        for row in rows:
+            if str(row.get("symbol") or "").replace("_", "").upper() == key:
+                price = float(row.get("lastPrice") or 0)
+                if price > 0:
+                    return price, now(), "Bağımsız Global veri servisi"
+        errors.append("Bağımsız Global servis sembolü döndürmedi")
+    except Exception as exc:
+        errors.append(f"Bağımsız servis: {str(exc)[:100]}")
+    try:
+        rows = okx_public_get("/market/tickers", {"instType": "SPOT"})
+        now_ms = int(time.time() * 1000)
+        for row in rows:
+            if okx_symbol_to_binance(row.get("instId")) != key:
+                continue
+            event_ms = int(row.get("ts") or 0)
+            price = float(row.get("last") or 0)
+            if price > 0 and event_ms > 0 and now_ms - 30_000 <= event_ms <= now_ms + 5_000:
+                return price, datetime.fromtimestamp(event_ms / 1000, tz=timezone.utc).isoformat(), "OKX spot ticker"
+        errors.append("OKX spot listesinde güncel sembol bulunamadı")
+    except Exception as exc:
+        errors.append(f"OKX: {str(exc)[:100]}")
+    raise RuntimeError("Global pozisyon için güncel sembol fiyatı alınamadı; " + " | ".join(errors))
+
+
+def get_binance_tr_symbol_price(symbol, max_age=5):
+    """Fetch a single Binance TR ticker as a paced fallback for quiet/missing WS symbols."""
+    global tr_api_last_call, tr_api_backoff_until
+    key = str(symbol or "").replace("_", "").upper()
+    if not key:
+        raise RuntimeError("Binance TR pozisyon sembolü boş.")
+    current = time.monotonic()
+    with tr_symbol_price_cache_lock:
+        cached = tr_symbol_price_cache.get(key)
+        if cached and current - cached["ts"] <= max_age:
+            return cached["price"], cached["updated_at"], "Binance TR REST (son işlem önbelleği)"
+    with tr_api_lock:
+        wait = tr_api_backoff_until - time.monotonic()
+        if wait > 0:
+            raise RuntimeError("Binance TR API hız sınırında; sembol fiyatı güvenli beklemede.")
+        spacing = TR_API_MIN_SPACING - (time.monotonic() - tr_api_last_call)
+        if spacing > 0:
+            time.sleep(spacing)
+        tr_api_last_call = time.monotonic()
+    # Binance TR documents recent trades on api.binance.me; unlike an assumed
+    # ticker route, this endpoint is confirmed and carries an exchange event time.
+    trades_url = BINANCE_TR_KLINES_URL.replace("/api/v1/klines", "/api/v3/trades")
+    response = requests.get(trades_url, params={"symbol": key, "limit": 1}, timeout=12)
+    if response.status_code in (418, 429):
+        delay = retry_after_seconds(response, 900 if response.status_code == 418 else 60)
+        with tr_api_lock:
+            tr_api_backoff_until = max(tr_api_backoff_until, time.monotonic() + delay)
+        log.warning("Binance TR sembol ticker hız sınırı (%s); %s saniye bekleniyor.",
+                    response.status_code, delay)
+        response.raise_for_status()
+    response.raise_for_status()
+    payload = response.json()
+    if isinstance(payload, dict):
+        if payload.get("code") not in (0, "0", None):
+            raise RuntimeError("Binance TR son işlem verisi geçerli değil.")
+        payload = payload.get("data") or []
+    if not isinstance(payload, list) or not payload or not isinstance(payload[0], dict):
+        raise RuntimeError("Binance TR son işlem listesi boş veya beklenmeyen biçimde.")
+    trade = payload[0]
+    price = float(trade.get("price") or 0)
+    event_ms = int(trade.get("time") or 0)
+    if price <= 0 or not is_fresh_market_event(event_ms, max_age_seconds=30):
+        raise RuntimeError("Binance TR son işlem fiyatı 30 saniyeden eski; güncel mark üretilmedi.")
+    updated_at = datetime.fromtimestamp(event_ms / 1000, tz=timezone.utc).isoformat()
+    with tr_symbol_price_cache_lock:
+        tr_symbol_price_cache[key] = {"price": price, "updated_at": updated_at, "ts": time.monotonic()}
+    return price, updated_at, "Binance TR REST (son işlem)"
+
 def current_price_mark(symbol, exchange_name="global"):
     if exchange_name == "tr":
         live = get_tr_websocket_price(symbol, max_age=15)
         if live:
             return float(live["price"]), live["updated_at"], "Binance TR WebSocket"
+        try:
+            return get_binance_tr_symbol_price(symbol)
+        except Exception as ticker_error:
+            log.warning("Binance TR pozisyon ticker yedeği başarısız (%s): %s",
+                        str(symbol), str(ticker_error)[:150])
         candles = get_binance_tr_klines(symbol, "1m", 2)
         cache = tr_klines_cache.get((str(symbol).replace("_", ""), "1m", 2))
         if not candles or not cache or time.monotonic() - cache["ts"] > 60:
             raise RuntimeError("Binance TR canlı fiyatı güncel değil; stop/hedef kararı güvenlik için bekletildi.")
         age = max(0, time.monotonic() - cache["ts"])
         updated_at = datetime.fromtimestamp(time.time() - age, tz=timezone.utc).isoformat()
-        return float(candles[-1][4]), updated_at, "Binance TR REST (önbellek)"
+        return float(candles[-1][4]), updated_at, "Binance TR REST (1 dk mum önbelleği)"
     prices = get_all_spot_prices(max_age=5)
     with lock:
         age = time.monotonic() - price_cache.get("ticker_ts", 0)
         updated_at = price_cache.get("ticker_updated_at") or now()
-    if age > 30 or symbol not in prices:
-        raise RuntimeError("Global pozisyon fiyatı güncel değil; eski fiyatla stop/hedef kararı verilmeyecek.")
-    return float(prices[symbol]), updated_at, price_cache.get("ticker_source") or "Bilinmeyen kaynak"
+    if age <= 30 and symbol in prices:
+        return float(prices[symbol]), updated_at, price_cache.get("ticker_source") or "Bilinmeyen kaynak"
+    # An active global WS feed can omit a quiet symbol. Resolve that position alone
+    # instead of treating the entire fresh ticker snapshot as the symbol's price.
+    return get_global_symbol_price(symbol)
 
 
 def current_price(symbol, exchange_name="global"):
