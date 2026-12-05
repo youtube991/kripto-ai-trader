@@ -600,9 +600,6 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_backfill_attempted.clear()
         trader.tr_api_backoff_until = 0
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_global_collector_is_used_after_binance_418(self):
         original_data = trader.ticker_24h_cache["data"]
         original_ts = trader.ticker_24h_cache["ts"]
@@ -629,3 +626,7 @@ if __name__ == "__main__":
                     result = trader.get_klines("BTCUSDT", "15m", 60)
         self.assertEqual(len(result), 60)
         self.assertEqual(trader.market_data_sources["BTCUSDT"], "OKX (independent gateway)")
+
+if __name__ == "__main__":
+    unittest.main()
+
