@@ -986,7 +986,7 @@ def scan_binance_tr_market():
                  ",".join(sorted(selected_symbols)))
         selected = [
             market for market in markets
-            if str(market.get("symbol") or "").replace("_", "").lower() in selected_symbols
+            if str(market.get("symbol") or "").replace("_", "").upper() in selected_symbols
         ]
         results = []
         last_error = None
