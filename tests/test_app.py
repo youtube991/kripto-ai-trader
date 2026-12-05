@@ -399,7 +399,8 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_backfill_attempted.clear()
         trader.tr_api_backoff_until = 0
         trader.tr_api_last_call = 0
-        rows = [[int(__import__("time").time() * 1000)+i*900000,"100","105","99","103","250"] for i in range(65)]
+        current_open = (int(__import__("time").time() * 1000) // 900000) * 900000
+        rows = [[current_open-(64-i)*900000,"100","105","99","103","250"] for i in range(65)]
         response = type("Response", (), {
             "status_code":200, "headers":{},
             "json":lambda self: rows,
@@ -502,9 +503,10 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_api_last_call = 0
         limited = Mock(status_code=418)
         limited.headers = {"Retry-After": "60"}
+        current_open = (int(__import__("time").time() * 1000) // 900000) * 900000
         success_rows = [
-            [int(__import__("time").time() * 1000) - (65-i)*900000,
-             "100", "105", "99", "103", "250"] for i in range(65)
+            [current_open - (64-i)*900000, "100", "105", "99", "103", "250"]
+            for i in range(65)
         ]
         success = Mock(status_code=200)
         success.headers = {}
@@ -580,7 +582,8 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_api_backoff_until = 0
         trader.tr_api_last_call = 0
         now_ms = int(__import__("time").time() * 1000)
-        rows = [[now_ms - (65-i)*900000, "100", "105", "99", "103", "250"] for i in range(65)]
+        current_open = (now_ms // 900000) * 900000
+        rows = [[current_open - (64-i)*900000, "100", "105", "99", "103", "250"] for i in range(65)]
         response = Mock(status_code=200)
         response.headers = {}
         response.json.return_value = rows
