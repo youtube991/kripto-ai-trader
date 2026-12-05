@@ -429,10 +429,19 @@
   const status=document.getElementById("history-chart-status"), canvas=document.getElementById("history-chart");
   const list=document.getElementById("chart-symbol-options");
   if(!canvas||!button)return;
-  function refreshSymbols(){
+  let trKlineSymbols=[];
+  async function refreshSymbols(){
     const values=new Set();
     document.querySelectorAll("[data-live-symbol]").forEach(el=>values.add(el.dataset.liveSymbol));
     document.querySelectorAll("[data-tr-live-symbol]").forEach(el=>values.add(el.dataset.trLiveSymbol));
+    try{
+      const response=await fetch("/api/status",{cache:"no-store"});
+      if(response.ok){
+        const data=await response.json();
+        trKlineSymbols=Array.isArray(data.tr_kline_websocket_symbols)?data.tr_kline_websocket_symbols:[];
+        trKlineSymbols.forEach(value=>values.add(value));
+      }
+    }catch(e){}
     list.replaceChildren();
     values.forEach(value=>{const option=document.createElement("option");option.value=value;list.appendChild(option);});
   }
@@ -473,9 +482,19 @@
     finally{button.disabled=false;}
   }
   button.addEventListener("click",load);
-  exchange.addEventListener("change",()=>{symbol.value=exchange.value==="tr"?"BTCTRY":"BTCUSDT";});
+  exchange.addEventListener("change",()=>{
+    if(exchange.value==="tr"){
+      symbol.value=trKlineSymbols[0]||"BTCTRY";
+      interval.value="15m";
+    }else{
+      symbol.value="BTCUSDT";
+    }
+  });
   window.addEventListener("resize",()=>{if(canvas.dataset.candles){try{draw(JSON.parse(canvas.dataset.candles));}catch(e){}}});
-  refreshSymbols();load();
+  refreshSymbols().finally(()=>{
+    if(exchange.value==="tr"&&trKlineSymbols.length)symbol.value=trKlineSymbols[0];
+    load();
+  });
 })();
 </script>
 </body></html>
