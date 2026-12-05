@@ -147,6 +147,33 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = set()
 
+    def test_recent_persisted_tr_history_is_reused_during_api_cooldown(self):
+        import time
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = {"BTCTRY"}
+        trader.tr_ws_kline_symbol_last_message_monotonic = {"BTCTRY": time.monotonic()-120}
+        trader.tr_api_backoff_until = time.monotonic()+300
+        current_open = (int(time.time()*1000)//900000)*900000
+        history = [
+            {"row":[current_open-(60-i)*900000,"100","101","99","100","10"],"closed":True}
+            for i in range(60)
+        ]
+        trader.tr_ws_klines[("BTCTRY","15m")] = history
+        try:
+            with patch.object(trader, "get_tr_collector_klines",
+                              side_effect=AssertionError("collector must not be needed")), \\
+                 patch.object(trader.requests, "get",
+                              side_effect=AssertionError("rate-limited REST must not be called")):
+                result = trader.get_binance_tr_klines("BTCTRY","15m",120)
+            self.assertEqual(len(trader.completed_market_klines(result)),60)
+            self.assertEqual(trader.market_data_sources["BTCTRY"],
+                             "Binance TR (doğrulanmış kayıtlı mum geçmişi)")
+        finally:
+            trader.tr_ws_klines.clear()
+            trader.tr_ws_kline_symbols = set()
+            trader.tr_ws_kline_symbol_last_message_monotonic = {}
+            trader.tr_api_backoff_until = 0.0
+
     def test_tr_stale_ws_symbol_uses_direct_rest_fallback(self):
         import time
         trader.tr_ws_klines.clear()
