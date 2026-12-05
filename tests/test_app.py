@@ -120,10 +120,12 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_kline_symbols = {"BTCTRY"}
         trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
         trader.tr_ws_kline_symbol_last_message_monotonic["BTCTRY"] = trader.tr_ws_kline_last_message_monotonic
+        now_ms = int(__import__("time").time() * 1000)
+        current_open = (now_ms // 900000) * 900000
         history = []
         for i in range(60):
-            history.append({"row":[i*900000,"100","101","99","100","10"],"closed":True})
-        history.append({"row":[60*900000,"100","101","99","100","10"],"closed":False})
+            history.append({"row":[current_open-(60-i)*900000,"100","101","99","100","10"],"closed":True})
+        history.append({"row":[current_open,"100","101","99","100","10"],"closed":False})
         trader.tr_ws_klines[("BTCTRY","15m")] = history
         with patch.object(trader.requests, "get", side_effect=AssertionError("REST must not be called")):
             result = trader.get_binance_tr_klines("BTCTRY","15m",120)
