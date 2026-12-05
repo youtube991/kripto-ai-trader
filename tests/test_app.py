@@ -740,6 +740,40 @@ class AppSmokeTests(unittest.TestCase):
         with patch.object(trader, "get_binance_tr_klines", return_value=candles):
             self.assertTrue(trader.position_5m_crash_detected("OPTRY", "tr"))
 
+
+    def test_global_radar_parser_records_all_market_quote_volume(self):
+        trader.global_radar_history.clear(); trader.global_ws_prices.clear()
+        event_ms=int(__import__("time").time()*1000)
+        self.assertEqual(trader.update_global_websocket_prices([{
+            "e":"24hrMiniTicker","E":event_ms,"s":"CKBUSDT","c":"0.02","q":"100000"
+        }]),1)
+        self.assertEqual(trader.global_radar_history["CKBUSDT"]["last_quote_volume"],100000)
+        trader.global_radar_history.clear(); trader.global_ws_prices.clear()
+
+    def test_three_stage_radar_keeps_volume_and_momentum_independent(self):
+        now_ms=int(__import__("time").time()*1000); minute=now_ms//60000
+        volume_only={"price":1.001,"last_event_ms":now_ms,
+          "price_points":[[now_ms-300000,1.0],[now_ms-10000,1.001]],
+          "volume_buckets":[[minute-5,1000],[minute-4,1000],[minute-3,1000],
+                            [minute-2,1000],[minute-1,1000],[minute,4000]]}
+        momentum_only={"price":1.02,"last_event_ms":now_ms,
+          "price_points":[[now_ms-300000,1.0],[now_ms-180000,1.005],
+                          [now_ms-60000,1.01],[now_ms-10000,1.02]],
+          "volume_buckets":[]}
+        vol,mom,early,combined=trader.evaluate_fast_radar(
+          {"VOLUMEUSDT":volume_only,"MOMENTUMUSDT":momentum_only},now_ms)
+        self.assertIn("VOLUMEUSDT",[x["symbol"] for x in vol])
+        self.assertIn("MOMENTUMUSDT",[x["symbol"] for x in mom])
+        self.assertNotIn("MOMENTUMUSDT",[x["symbol"] for x in vol])
+        self.assertNotIn("VOLUMEUSDT",[x["symbol"] for x in mom])
+        self.assertEqual({x["symbol"] for x in combined},{"VOLUMEUSDT","MOMENTUMUSDT"})
+
+    def test_three_stage_radar_rejects_stale_snapshots(self):
+        now_ms=int(__import__("time").time()*1000)
+        stale={"price":1.0,"last_event_ms":now_ms-60000,
+               "price_points":[[now_ms-300000,0.9],[now_ms-60000,1.0]],"volume_buckets":[]}
+        self.assertEqual(trader.evaluate_fast_radar({"STALEUSDT":stale},now_ms),([],[],[],[]))
+
 if __name__ == "__main__":
     unittest.main()
 
