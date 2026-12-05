@@ -56,7 +56,8 @@ TR_KLINES_CACHE_SECONDS = max(60, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS
 # Subscribe more than a handful of liquid TR markets so candle history warms in parallel.
 TR_KLINE_SUBSCRIPTION_LIMIT = max(3, min(20, int(os.getenv("TR_KLINE_SUBSCRIPTION_LIMIT", "10"))))
 TR_WS_URL = os.getenv("BINANCE_TR_WS_URL", "wss://stream-cloud.binance.tr/ws/!miniTicker@arr")
-GLOBAL_WS_URL = os.getenv("BINANCE_GLOBAL_WS_URL", "wss://stream.binance.com:9443/ws/!ticker@arr")
+GLOBAL_WS_URL = os.getenv("BINANCE_GLOBAL_WS_URL", "wss://stream.binance.com:9443/ws/!miniTicker@arr")
+GLOBAL_BOOK_WS_URL = os.getenv("BINANCE_GLOBAL_BOOK_WS_URL", "wss://stream.binance.com:9443/ws/!bookTicker")
 global_ws_prices = {}
 global_ws_prices_lock = threading.RLock()
 global_radar_history = {}
@@ -67,6 +68,11 @@ global_ws_connected = False
 global_ws_last_message_at = None
 global_ws_last_event_at = None
 global_ws_total_messages = 0
+global_book_ws_thread_started = False
+global_book_ws_connected = False
+global_book_ws_last_message_at = None
+global_book_ws_total_messages = 0
+global_book_ws_symbols = set()
 tr_ws_prices = {}
 tr_ws_prices_lock = threading.RLock()
 tr_ws_thread_lock = threading.RLock()
@@ -566,11 +572,17 @@ def record_global_radar_tick(symbol, price, quote_volume, event_ms, ticker=None)
     minute = int(event_ms // 60000)
     ticker = ticker or {}
     market = {
-        "bid": float(ticker.get("b") or 0), "bid_qty": float(ticker.get("B") or 0),
-        "ask": float(ticker.get("a") or 0), "ask_qty": float(ticker.get("A") or 0),
         "quote_volume_24h": float(ticker.get("q") or 0),
         "high_24h": float(ticker.get("h") or 0), "low_24h": float(ticker.get("l") or 0),
     }
+    # Mini-ticker frames do not contain book quotes; preserve the separate bookTicker snapshot.
+    for key, source_key in (("bid", "b"), ("bid_qty", "B"), ("ask", "a"), ("ask_qty", "A")):
+        try:
+            value = float(ticker.get(source_key) or 0)
+            if value > 0:
+                market[key] = value
+        except (TypeError, ValueError):
+            pass
     with global_radar_history_lock:
         item = global_radar_history.get(symbol)
         if item is None:
@@ -687,6 +699,95 @@ def start_global_websocket():
             return
         global_ws_thread_started = True
     threading.Thread(target=global_websocket_worker, daemon=True, name="binance-global-websocket").start()
+    start_global_bookticker_websocket()
+
+
+def update_global_bookticker(message):
+    """Merge Binance's all-market bookTicker stream into radar liquidity snapshots."""
+    global global_book_ws_last_message_at, global_book_ws_total_messages
+    try:
+        payload = json.loads(message) if isinstance(message, str) else message
+        if isinstance(payload, dict) and isinstance(payload.get("data"), (dict, list)):
+            payload = payload["data"]
+        rows = payload if isinstance(payload, list) else [payload]
+        updated = 0
+        received_at = now()
+        with global_radar_history_lock:
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                symbol = str(row.get("s") or "").upper()
+                if not symbol:
+                    continue
+                try:
+                    bid, bid_qty = float(row.get("b") or 0), float(row.get("B") or 0)
+                    ask, ask_qty = float(row.get("a") or 0), float(row.get("A") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if bid <= 0 or ask <= 0 or ask < bid:
+                    continue
+                item = global_radar_history.setdefault(symbol, {
+                    "price": 0.0, "last_event_ms": 0, "price_points": [], "volume_buckets": []
+                })
+                item.update({"bid": bid, "bid_qty": bid_qty, "ask": ask, "ask_qty": ask_qty,
+                             "book_last_message_at": received_at})
+                global_book_ws_symbols.add(symbol)
+                updated += 1
+        if updated:
+            global_book_ws_last_message_at = received_at
+            global_book_ws_total_messages += 1
+            if global_book_ws_total_messages == 1 or global_book_ws_total_messages % 300 == 0:
+                log.info("Binance Global order-book ticker verisi alınıyor: %s parite; toplam mesaj=%s.",
+                         updated, global_book_ws_total_messages)
+        return updated
+    except Exception as exc:
+        log.warning("Binance Global order-book ticker mesajı çözümlenemedi: %s", str(exc)[:180])
+        return 0
+
+
+def global_bookticker_websocket_worker():
+    """Maintain a separate all-market best-bid/ask feed for radar liquidity checks."""
+    if websocket is None:
+        log.error("Binance Global bookTicker başlatılamadı: websocket-client paketi kurulu değil.")
+        return
+    delay = 5
+    while True:
+        try:
+            def on_open(ws):
+                nonlocal delay
+                global global_book_ws_connected
+                delay = 5
+                global_book_ws_connected = True
+                log.info("Binance Global tüm-piyasa bookTicker WebSocket bağlantısı kuruldu.")
+
+            def on_message(ws, message):
+                update_global_bookticker(message)
+
+            def on_error(ws, error):
+                log.warning("Binance Global bookTicker bağlantı hatası: %s", str(error)[:180])
+
+            def on_close(ws, status_code, message):
+                global global_book_ws_connected
+                global_book_ws_connected = False
+                log.warning("Binance Global bookTicker bağlantısı kapandı: %s %s",
+                            status_code, str(message or "")[:100])
+
+            client = websocket.WebSocketApp(GLOBAL_BOOK_WS_URL, on_open=on_open, on_message=on_message,
+                                            on_error=on_error, on_close=on_close)
+            client.run_forever(ping_interval=0, ping_timeout=None)
+        except Exception as exc:
+            log.warning("Binance Global bookTicker yeniden bağlanacak: %s", str(exc)[:180])
+        time.sleep(delay)
+        delay = min(60, delay * 2)
+
+
+def start_global_bookticker_websocket():
+    global global_book_ws_thread_started
+    if global_book_ws_thread_started:
+        return
+    global_book_ws_thread_started = True
+    threading.Thread(target=global_bookticker_websocket_worker, daemon=True,
+                     name="binance-global-bookticker").start()
 
 
 def update_tr_websocket_prices(message):
@@ -2183,6 +2284,10 @@ def api_status():
                         "global_websocket_stream_healthy": bool(global_ws_connected and global_message_age is not None and global_message_age <= 30),
                         "global_websocket_total_messages": global_message_count,
                         "global_websocket_symbols_cached": len(global_cached_symbols),
+                        "global_book_websocket_connected": global_book_ws_connected,
+                        "global_book_websocket_last_message_at": global_book_ws_last_message_at,
+                        "global_book_websocket_total_messages": global_book_ws_total_messages,
+                        "global_book_websocket_symbols_cached": len(global_book_ws_symbols),
                         "tr_websocket_connected": tr_ws_connected,
                         "tr_kline_websocket_connected": tr_kline_connected_snapshot,
                         "tr_kline_websocket_last_message_at": tr_kline_last_message_snapshot,
