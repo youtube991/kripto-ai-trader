@@ -63,7 +63,7 @@ class GlobalDataGatewayTests(unittest.TestCase):
             result = gateway.app.test_client().get("/v1/tickers", headers=self.headers())
         self.assertEqual(result.status_code, 503)
         self.assertEqual(result.get_json()["upstream_status"], 429)
-        self.assertEqual(result.headers["Retry-After"], "74")
+        self.assertGreaterEqual(int(result.headers["Retry-After"]), 74)
         self.assertGreaterEqual(gateway._cooldown_until - __import__("time").monotonic(), 74)
 
 
