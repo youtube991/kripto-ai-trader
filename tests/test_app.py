@@ -138,6 +138,40 @@ class AppSmokeTests(unittest.TestCase):
             self.assertEqual(trader.current_price("ETHTRY", "tr"), 123456.0)
         trader.tr_ws_prices.clear()
 
+    def test_websocket_status_counts_only_valid_market_messages(self):
+        trader.tr_ws_prices.clear()
+        trader.tr_ws_total_messages = 0
+        trader.tr_ws_last_message_at = None
+        trader.tr_ws_last_event_at = None
+        trader.tr_ws_last_message_symbol_count = 0
+        self.assertEqual(trader.update_tr_websocket_prices([{"e":"24hrMiniTicker","s":"BAD","c":"0"}]), 0)
+        self.assertIsNone(trader.tr_ws_last_message_at)
+        self.assertEqual(trader.update_tr_websocket_prices([
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"BTC_TRY","c":"2500000"},
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"ETH_TRY","c":"100000"}
+        ]), 2)
+        self.assertEqual(trader.tr_ws_total_messages, 1)
+        self.assertEqual(trader.tr_ws_last_message_symbol_count, 2)
+        self.assertEqual(trader.tr_ws_last_event_at, "2023-11-14T22:13:20+00:00")
+
+    def test_positions_never_report_entry_as_live_price_when_mark_missing(self):
+        fake_trade = {
+            "symbol":"BFUSDUSDT", "exchange":"global", "quote_asset":"USDT",
+            "entry":1.001, "amount":10, "stop":0.98, "trailing_stop":None,
+            "high_water":1.001, "mode":"paper", "entry_fee":0.01
+        }
+        trader.position_price_cache.clear()
+        with patch.object(trader, "open_positions", return_value=[fake_trade]):
+            response = trader.app.test_client().get(
+                "/api/positions",
+                headers={"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()},
+            )
+        self.assertEqual(response.status_code, 200)
+        item = response.get_json()[0]
+        self.assertTrue(item["price_stale"])
+        self.assertIsNone(item["current_price"])
+        self.assertIsNone(item["unrealized_pnl"])
+
     def test_okx_symbol_normalization(self):
         self.assertEqual(trader.okx_symbol_to_binance("BTC-USDT"), "BTCUSDT")
         self.assertEqual(trader.okx_symbol_to_binance("ETH-EUR"), "ETHEUR")
