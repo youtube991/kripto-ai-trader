@@ -681,10 +681,11 @@ def backfill_tr_candles_once(symbols):
         with tr_backfill_lock:
             if market_symbol in tr_backfill_attempted:
                 continue
-            tr_backfill_attempted.add(market_symbol)
         with tr_ws_klines_lock:
             existing = list(tr_ws_klines.get((market_symbol, "15m"), []))
         if sum(1 for item in existing if item.get("closed")) >= 60:
+            with tr_backfill_lock:
+                tr_backfill_attempted.add(market_symbol)
             continue
         with tr_api_lock:
             wait = tr_api_backoff_until - time.monotonic()
@@ -695,6 +696,8 @@ def backfill_tr_candles_once(symbols):
             if spacing > 0:
                 time.sleep(spacing)
             tr_api_last_call = time.monotonic()
+        with tr_backfill_lock:
+            tr_backfill_attempted.add(market_symbol)
         try:
             response = requests.get(BINANCE_TR_KLINES_URL,
                 params={"symbol": market_symbol, "interval": "15m", "limit": 120}, timeout=15)
