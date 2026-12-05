@@ -179,7 +179,11 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_api_last_call = 0.0
         trader.tr_api_backoff_until = 0.0
         current_open = (int(__import__("time").time() * 1000) // 900000) * 900000
-        payload = [[current_open - 300000, "1", "2", "0.5", "1.5", "10"]]
+        # A 15m scanner history must contain at least 60 completed candles.
+        payload = [
+            [current_open - (60-i)*900000, "1", "2", "0.5", "1.5", "10"]
+            for i in range(60)
+        ]
         response = Mock(status_code=200)
         response.json.return_value = payload
         with patch.object(trader.requests, "get", return_value=response) as mocked:
