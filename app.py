@@ -1058,20 +1058,7 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
         timeout=15
     )
     if response.status_code in (418, 429):
-        retry_after = response.headers.get("Retry-After")
-        delay = None
-        if retry_after:
-            try:
-                delay = max(1, int(float(retry_after)))
-            except (TypeError, ValueError):
-                try:
-                    from email.utils import parsedate_to_datetime
-                    retry_at = parsedate_to_datetime(retry_after)
-                    delay = max(1, int((retry_at - datetime.now(timezone.utc)).total_seconds()))
-                except Exception:
-                    delay = None
-        if delay is None:
-            delay = 900 if response.status_code == 418 else 60
+        delay = retry_after_seconds(response, 900 if response.status_code == 418 else 60)
         with tr_api_lock:
             tr_api_backoff_until = max(tr_api_backoff_until, time.monotonic() + delay)
         log.warning("Binance TR hız sınırı (%s); TR istekleri %s saniye durduruldu.", response.status_code, delay)
@@ -1088,6 +1075,7 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
             raise RuntimeError("Binance TR mum verisi beklenmeyen formatta")
     else:
         raise RuntimeError("Binance TR mum verisi beklenmeyen formatta")
+    data = normalize_market_klines(data, "Binance TR", interval)
     with tr_klines_cache_lock:
         tr_klines_cache[cache_key] = {"ts": time.monotonic(), "data": data}
     return data
@@ -1128,7 +1116,7 @@ def scan_binance_tr_market():
             raw_symbol = str(market["symbol"]).replace("_", "")
             try:
                 candles = get_binance_tr_klines(raw_symbol, "15m", 120)
-                closed = candles[:-1]
+                closed = completed_market_klines(candles)
                 if len(closed) < 60:
                     continue
                 item = score_market(raw_symbol, closed, source="Binance TR")
