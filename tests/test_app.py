@@ -726,6 +726,20 @@ class AppSmokeTests(unittest.TestCase):
             trader.tr_api_backoff_until = old_backoff
             trader.tr_symbol_price_cache.clear()
 
+    def test_position_5m_crash_guard_skips_rate_limited_candles_without_raising(self):
+        with patch.object(trader, "get_binance_tr_klines",
+                          side_effect=trader.requests.exceptions.HTTPError("429 Too Many Requests")):
+            self.assertFalse(trader.position_5m_crash_detected("OPTRY", "tr"))
+
+    def test_position_5m_crash_guard_detects_confirmed_drop(self):
+        candles = [
+            [0, "1", "1", "1", "1.00", "1"],
+            [300000, "1", "1", "1", "0.97", "1"],
+            [600000, "1", "1", "1", "0.96", "1"],
+        ]
+        with patch.object(trader, "get_binance_tr_klines", return_value=candles):
+            self.assertTrue(trader.position_5m_crash_detected("OPTRY", "tr"))
+
 if __name__ == "__main__":
     unittest.main()
 
