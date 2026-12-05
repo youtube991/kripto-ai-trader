@@ -122,5 +122,36 @@ class AppSmokeTests(unittest.TestCase):
             trader.price_cache["ticker_prices"] = original_prices
 
 
+
+    def test_okx_symbol_normalization(self):
+        self.assertEqual(trader.okx_symbol_to_binance("BTC-USDT"), "BTCUSDT")
+        self.assertEqual(trader.okx_symbol_to_binance("ETH-EUR"), "ETHEUR")
+        self.assertEqual(trader.okx_symbol_to_binance("INVALID"), "")
+
+    def test_global_klines_fall_back_to_okx_after_binance_block(self):
+        rows = [
+            ["2000", "2", "3", "1", "2.5", "20", "0", "0", "1"],
+            ["1000", "1", "2", "0.5", "1.5", "10", "0", "0", "1"],
+        ]
+        with patch.object(trader, "public_get", side_effect=RuntimeError("Binance 418")), \
+             patch.object(trader, "okx_public_get", return_value=rows):
+            result = trader.get_klines("BTCUSDT", "15m", 2)
+        self.assertEqual(result[0][0], 1000)
+        self.assertEqual(result[1][0], 2000)
+        self.assertEqual(result[1][4], "2.5")
+
+    def test_global_ticker_falls_back_to_okx_after_binance_block(self):
+        trader.ticker_24h_cache.update({"ts": 0.0, "data": []})
+        with patch.object(trader, "public_get", side_effect=RuntimeError("Binance 418")), \
+             patch.object(trader, "okx_public_get", return_value=[
+                 {"instId": "BTC-USDT", "last": "65000", "volCcy24h": "1000000"},
+                 {"instId": "ETH-USDT", "last": "3000", "volCcy24h": "500000"},
+                 {"instId": "BTC-EUR", "last": "60000", "volCcy24h": "1000"},
+             ]):
+            result = trader.get_24h_tickers()
+        self.assertEqual({item["symbol"] for item in result}, {"BTCUSDT", "ETHUSDT"})
+        self.assertEqual(result[0]["lastPrice"], "65000")
+        trader.ticker_24h_cache.update({"ts": 0.0, "data": []})
+
 if __name__ == "__main__":
     unittest.main()
