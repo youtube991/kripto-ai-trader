@@ -428,9 +428,9 @@ class AppSmokeTests(unittest.TestCase):
             if symbol == "BTCTRY":
                 return candles
             raise RuntimeError("Binance TR API hız sınırında; güvenli bekleme sürüyor.")
-        with patch.object(trader, "get_binance_tr_symbols", return_value=markets), \\
-             patch.object(trader, "backfill_tr_candles_once"), \\
-             patch.object(trader, "get_binance_tr_klines", side_effect=candle_lookup), \\
+        with patch.object(trader, "get_binance_tr_symbols", return_value=markets), \
+             patch.object(trader, "backfill_tr_candles_once"), \
+             patch.object(trader, "get_binance_tr_klines", side_effect=candle_lookup), \
              patch.object(trader, "score_market", return_value={"score":88,"symbol":"BTCTRY"}):
             result = trader.scan_binance_tr_market()
         self.assertEqual(len(result),1)
