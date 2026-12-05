@@ -86,6 +86,18 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_prices.clear()
 
 
+    def test_binance_tr_volume_ranking_ignores_stale_ticker_data(self):
+        markets = [{"symbol":"OLD_TRY"},{"symbol":"FRESH_TRY"}]
+        snapshot = {
+            "OLDTRY": {"quote_volume": 999999, "received_monotonic": 10},
+            "FRESHTRY": {"quote_volume": 1000, "received_monotonic": 995},
+        }
+        selected = trader.rank_tr_symbols_by_volume(
+            markets, snapshot, 3, max_age_seconds=90, now_monotonic=1000
+        )
+        self.assertEqual(selected, ["freshtry"])
+
+
     def test_binance_tr_ws_candle_warmup_does_not_hit_blocked_rest_api(self):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
