@@ -968,15 +968,22 @@ def scan_binance_tr_market():
         markets = get_binance_tr_symbols()
         if not markets:
             raise RuntimeError("Binance TR'de taranabilecek aktif TRY/USDT spot paritesi bulunamadı")
-        # Scanner and candle WebSocket must use the exact same liquid, currently streaming TR pairs.
-        with tr_ws_prices_lock:
-            volume_snapshot = {
-                str(symbol).replace("_", "").upper(): dict(item)
-                for symbol, item in tr_ws_prices.items()
-            }
-        selected_symbols = set(rank_tr_symbols_by_volume(markets, volume_snapshot, 3))
+        # The candle stream subscription is the single source of truth for scanner pairs.
+        # Do not independently rank ticker symbols here: that can race the stream worker
+        # and send the scanner to a non-subscribed pair (then blocked REST fallback).
+        with tr_ws_klines_lock:
+            selected_symbols = set(tr_ws_kline_symbols)
         if not selected_symbols:
-            raise RuntimeError("Binance TR canlı hacim verisi bekleniyor; güvenli tarama ertelendi.")
+            raise RuntimeError("Binance TR mum WebSocket pariteleri henüz seçilmedi; güvenli tarama ertelendi.")
+        available_symbols = {
+            str(market.get("symbol") or "").replace("_", "").upper()
+            for market in markets
+        }
+        selected_symbols &= available_symbols
+        if not selected_symbols:
+            raise RuntimeError("Binance TR mum akışı ile aktif spot pariteler eşleşmiyor; güvenli tarama ertelendi.")
+        log.info("Binance TR taraması mum akışıyla aynı pariteleri kullanıyor: %s",
+                 ",".join(sorted(selected_symbols)))
         selected = [
             market for market in markets
             if str(market.get("symbol") or "").replace("_", "").lower() in selected_symbols
