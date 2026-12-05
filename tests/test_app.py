@@ -688,7 +688,7 @@ class AppSmokeTests(unittest.TestCase):
                  patch.object(trader.time, "sleep"):
                 price, updated_at, source = trader.current_price_mark("OPTRY", "tr")
             self.assertEqual(price, 3.162)
-            self.assertIn("sembol bazlı", source)
+            self.assertIn("son işlem", source)
             self.assertTrue(updated_at)
             request.assert_called_once_with(
                 trader.BINANCE_TR_KLINES_URL.replace("/api/v1/klines", "/api/v3/trades"),
