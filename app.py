@@ -1098,7 +1098,7 @@ def get_tr_collector_klines(symbol, interval="15m", limit=120):
         return None
     market_symbol = str(symbol).replace("_", "").upper()
     response = requests.get(
-        TR_DATA_SERVICE_URL + "/v1/klines",
+        TR_DATA_SERVICE_URL + "/v1/tr-klines",
         params={"symbol": market_symbol, "interval": interval, "limit": min(120, max(60, int(limit)))},
         headers={"Authorization": "Bearer " + TR_DATA_SERVICE_TOKEN},
         timeout=18,
