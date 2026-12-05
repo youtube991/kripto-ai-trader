@@ -7,6 +7,11 @@ import requests
 import ai_engine
 
 try:
+    import websocket
+except Exception:
+    websocket = None
+
+try:
     import ccxt
 except Exception:
     ccxt = None
@@ -43,7 +48,12 @@ tr_api_backoff_until = 0.0
 tr_klines_cache = {}
 tr_klines_cache_lock = threading.RLock()
 TR_API_MIN_SPACING = max(1.5, float(os.getenv("BINANCE_TR_MIN_REQUEST_SPACING_SECONDS", "2.0")))
-TR_KLINES_CACHE_SECONDS = max(10, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS", "45")))
+TR_KLINES_CACHE_SECONDS = max(60, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS", "300")))
+TR_WS_URL = os.getenv("BINANCE_TR_WS_URL", "wss://stream-cloud.binance.tr/ws/!miniTicker@arr")
+tr_ws_prices = {}
+tr_ws_prices_lock = threading.RLock()
+tr_ws_thread_lock = threading.RLock()
+tr_ws_thread_started = False
 
 app = Flask(__name__)
 app.secret_key = APP_SECRET
@@ -375,6 +385,82 @@ def score_market(symbol, k15, k5=None):
         )
     return signal
 
+
+
+def update_tr_websocket_prices(message):
+    """Store Binance TR mini-ticker events with their exchange event timestamps."""
+    try:
+        payload = json.loads(message) if isinstance(message, str) else message
+        if isinstance(payload, dict) and isinstance(payload.get("data"), (dict, list)):
+            payload = payload["data"]
+        rows = payload if isinstance(payload, list) else [payload]
+        received_at = time.monotonic()
+        with tr_ws_prices_lock:
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                symbol = str(row.get("s") or "").replace("_", "").upper()
+                price = float(row.get("c") or 0)
+                if not symbol or price <= 0:
+                    continue
+                event_ms = int(row.get("E") or time.time() * 1000)
+                event_at = datetime.fromtimestamp(event_ms / 1000, tz=timezone.utc).isoformat()
+                tr_ws_prices[symbol] = {"price": price, "updated_at": event_at, "received_monotonic": received_at}
+        return len(rows)
+    except Exception as exc:
+        log.warning("Binance TR WebSocket mesajı çözümlenemedi: %s", exc)
+        return 0
+
+
+def get_tr_websocket_price(symbol, max_age=15):
+    key = str(symbol).replace("_", "").upper()
+    with tr_ws_prices_lock:
+        item = tr_ws_prices.get(key)
+        if not item or time.monotonic() - item.get("received_monotonic", 0) > max_age:
+            return None
+        return dict(item)
+
+
+def tr_websocket_worker():
+    """Reconnect indefinitely to Binance TR's official public mini-ticker stream."""
+    if websocket is None:
+        log.error("Binance TR WebSocket başlatılamadı: websocket-client paketi kurulu değil.")
+        return
+    delay = 5
+    while True:
+        try:
+            def on_open(ws):
+                nonlocal delay
+                delay = 5
+                log.info("Binance TR canlı fiyat WebSocket bağlantısı kuruldu.")
+
+            def on_message(ws, message):
+                update_tr_websocket_prices(message)
+
+            def on_error(ws, error):
+                log.warning("Binance TR WebSocket bağlantı hatası: %s", str(error)[:180])
+
+            def on_close(ws, status_code, message):
+                log.warning("Binance TR WebSocket bağlantısı kapandı: %s %s", status_code, str(message or "")[:100])
+
+            client = websocket.WebSocketApp(TR_WS_URL, on_open=on_open, on_message=on_message,
+                                            on_error=on_error, on_close=on_close)
+            client.run_forever(ping_interval=0, ping_timeout=None, timeout=20)
+        except Exception as exc:
+            log.warning("Binance TR WebSocket yeniden bağlanacak: %s", str(exc)[:180])
+        time.sleep(delay)
+        delay = min(60, delay * 2)
+
+
+def start_tr_websocket():
+    global tr_ws_thread_started
+    with tr_ws_thread_lock:
+        if tr_ws_thread_started:
+            return
+        tr_ws_thread_started = True
+    threading.Thread(target=tr_websocket_worker, daemon=True, name="binance-tr-websocket").start()
+
+
 def get_binance_tr_symbols():
     """Discover active Binance TR MAIN spot markets; do not assume every Global pair exists on TR."""
     current = time.monotonic()
@@ -472,7 +558,8 @@ def scan_binance_tr_market():
         # Bound REST load on the free web instance; every selected pair is verified as TR-listed.
         if not markets:
             raise RuntimeError("Binance TR'de taranabilecek aktif TRY/USDT spot paritesi bulunamadı")
-        selected = markets[:5]
+        # Live position marks are streamed; limit historical REST candle requests.
+        selected = markets[:3]
         results = []
         for market in selected:
             raw_symbol = str(market["symbol"]).replace("_", "")
@@ -671,19 +758,29 @@ def get_all_spot_prices(max_age=30):
         return stale
 
 
-def current_price(symbol, exchange_name="global"):
+def current_price_mark(symbol, exchange_name="global"):
     if exchange_name == "tr":
+        live = get_tr_websocket_price(symbol, max_age=15)
+        if live:
+            return float(live["price"]), live["updated_at"]
         candles = get_binance_tr_klines(symbol, "1m", 2)
         cache = tr_klines_cache.get((str(symbol).replace("_", ""), "1m", 2))
         if not candles or not cache or time.monotonic() - cache["ts"] > 60:
-            raise RuntimeError("Binance TR pozisyon fiyatı güncel değil; yönetim güvenlik için bekletildi.")
-        return float(candles[-1][4])
+            raise RuntimeError("Binance TR canlı fiyatı güncel değil; stop/hedef kararı güvenlik için bekletildi.")
+        age = max(0, time.monotonic() - cache["ts"])
+        updated_at = datetime.fromtimestamp(time.time() - age, tz=timezone.utc).isoformat()
+        return float(candles[-1][4]), updated_at
     prices = get_all_spot_prices(max_age=5)
     with lock:
         age = time.monotonic() - price_cache.get("ticker_ts", 0)
+        updated_at = price_cache.get("ticker_updated_at") or now()
     if age > 30 or symbol not in prices:
         raise RuntimeError("Global pozisyon fiyatı güncel değil; eski fiyatla stop/hedef kararı verilmeyecek.")
-    return float(prices[symbol])
+    return float(prices[symbol]), updated_at
+
+
+def current_price(symbol, exchange_name="global"):
+    return current_price_mark(symbol, exchange_name)[0]
 
 def balance_key(exchange_name, quote_asset):
     return f"paper_balance_{exchange_name}_{quote_asset}"
@@ -809,7 +906,7 @@ def manage_positions():
     for trade in open_positions():
         try:
             exchange_name = trade["exchange"] or "global"
-            price = current_price(trade["symbol"], exchange_name)
+            price, price_updated_at = current_price_mark(trade["symbol"], exchange_name)
             entry, initial_stop = float(trade["entry"]), float(trade["stop"])
             risk_unit = max(entry-initial_stop, entry*0.005)
             high_water = max(float(trade["high_water"] or entry), price)
@@ -819,7 +916,7 @@ def manage_positions():
                 trailing = max(trailing, entry+entry*TRADING_FEE_RATE*2, high_water-risk_unit)
             effective_stop = max(initial_stop, trailing)
             with position_price_lock:
-                position_price_cache[(exchange_name, trade["symbol"])] = {"price":price,"updated_at":now()}
+                position_price_cache[(exchange_name, trade["symbol"])] = {"price":price,"updated_at":price_updated_at}
             with db() as c:
                 c.execute("""UPDATE trades SET high_water=?,trailing_stop=?,peak_pnl_pct=?,last_checked_at=?
                              WHERE id=? AND status='OPEN'""",
@@ -830,11 +927,13 @@ def manage_positions():
             if price >= float(trade["target"]):
                 close_trade(trade,price,"Kâr hedefi")
                 continue
-            last_candle_check = position_candle_check.get(trade["symbol"], 0)
-            if time.monotonic()-last_candle_check >= 60:
+            candle_key = (exchange_name, trade["symbol"])
+            last_candle_check = position_candle_check.get(candle_key, 0)
+            if time.monotonic()-last_candle_check >= 300:
+                # Set before request: blocked REST calls must not be retried every position cycle.
+                position_candle_check[candle_key] = time.monotonic()
                 candles = (get_binance_tr_klines(trade["symbol"],"5m",4) if exchange_name == "tr"
                            else get_klines(trade["symbol"],"5m",4))
-                position_candle_check[trade["symbol"]] = time.monotonic()
                 closed = candles[:-1]
                 if len(closed)>=2:
                     prev,last = float(closed[-2][4]),float(closed[-1][4])
@@ -934,7 +1033,7 @@ def worker():
                         open_paper_trade(signal, "tr")
             except Exception:
                 log.exception("Binance TR piyasa taraması döngüsü başarısız")
-            next_tr_scan = time.monotonic() + max(SCAN_INTERVAL, 300)
+            next_tr_scan = max(time.monotonic() + max(SCAN_INTERVAL, 300), tr_api_backoff_until + 2)
         if current >= next_position_check:
             try:
                 # Stop/target monitoring continues even when new entries are stopped.
@@ -950,6 +1049,7 @@ def ensure_worker():
         if state["thread_started"]:
             return
         state["thread_started"] = True
+    start_tr_websocket()
     threading.Thread(target=worker, daemon=True, name="market-worker").start()
 
 @app.route("/")
