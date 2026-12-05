@@ -49,6 +49,8 @@ tr_klines_cache = {}
 tr_klines_cache_lock = threading.RLock()
 TR_API_MIN_SPACING = max(1.5, float(os.getenv("BINANCE_TR_MIN_REQUEST_SPACING_SECONDS", "2.0")))
 TR_KLINES_CACHE_SECONDS = max(60, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS", "300")))
+# Subscribe more than a handful of liquid TR markets so candle history warms in parallel.
+TR_KLINE_SUBSCRIPTION_LIMIT = max(3, min(20, int(os.getenv("TR_KLINE_SUBSCRIPTION_LIMIT", "10"))))
 TR_WS_URL = os.getenv("BINANCE_TR_WS_URL", "wss://stream-cloud.binance.tr/ws/!miniTicker@arr")
 GLOBAL_WS_URL = os.getenv("BINANCE_GLOBAL_WS_URL", "wss://stream.binance.com:9443/ws/!miniTicker@arr")
 global_ws_prices = {}
@@ -961,7 +963,7 @@ def rank_tr_symbols_by_volume(markets, volume_snapshot, limit=3, max_age_seconds
 
 
 def tr_kline_websocket_worker():
-    """Subscribe only to the three TR pairs selected by the independent TR scanner."""
+    """Subscribe to the most liquid TR pairs selected by the independent TR scanner."""
     global tr_ws_kline_connected
     if websocket is None:
         log.error("Binance TR mum WebSocket başlatılamadı: websocket-client paketi kurulu değil.")
@@ -982,13 +984,13 @@ def tr_kline_websocket_worker():
                         str(symbol).replace("_", "").upper(): dict(item)
                         for symbol, item in tr_ws_prices.items()
                     }
-                symbols = rank_tr_symbols_by_volume(markets, volume_snapshot, 3)
+                symbols = rank_tr_symbols_by_volume(markets, volume_snapshot, TR_KLINE_SUBSCRIPTION_LIMIT)
                 if len(symbols) >= min(3, len(markets)):
                     break
                 time.sleep(1)
             if not symbols:
                 raise RuntimeError("Binance TR canlı hacim verisi gelmedi; mum aboneliği ertelendi")
-            log.info("Binance TR mum akışı en yüksek 24 saatlik hacimli paritelere bağlanıyor: %s", ",".join(symbols))
+            log.info("Binance TR mum akışı en yüksek 24 saatlik hacimli %s pariteye bağlanıyor: %s", len(symbols), ",".join(symbols))
             streams = "/".join(f"{symbol}@kline_15m" for symbol in symbols)
             url = TR_WS_KLINE_BASE_URL + "?streams=" + streams
             with tr_ws_klines_lock:
