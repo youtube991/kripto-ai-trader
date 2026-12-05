@@ -218,7 +218,10 @@ class AppSmokeTests(unittest.TestCase):
         try:
             trader.price_cache["ticker_ts"] = __import__("time").monotonic() - 90
             trader.price_cache["ticker_prices"] = {"BTCUSDT": 100.0}
-            with patch.object(trader, "get_all_spot_prices", return_value={"BTCUSDT": 100.0}):
+            with patch.object(trader, "get_all_spot_prices", return_value={"BTCUSDT": 100.0}), \
+                 patch.object(trader, "public_get", side_effect=RuntimeError("Binance unavailable")), \
+                 patch.object(trader, "_market_gateway_get", side_effect=RuntimeError("gateway unavailable")), \
+                 patch.object(trader, "okx_public_get", side_effect=RuntimeError("OKX unavailable")):
                 with self.assertRaises(RuntimeError):
                     trader.current_price("BTCUSDT", "global")
         finally:
