@@ -651,6 +651,52 @@ class AppSmokeTests(unittest.TestCase):
         finally:
             trader.TR_DATA_SERVICE_URL, trader.TR_DATA_SERVICE_TOKEN = old_url, old_token
 
+
+    def test_global_position_uses_symbol_specific_rest_when_ws_snapshot_omits_pair(self):
+        import time
+        old_ts = trader.price_cache.get("ticker_ts", 0)
+        old_prices = trader.price_cache.get("ticker_prices", {})
+        trader.price_cache["ticker_ts"] = time.monotonic()
+        trader.price_cache["ticker_prices"] = {"BTCUSDT": 65000.0}
+        try:
+            with patch.object(trader, "get_all_spot_prices", return_value={"BTCUSDT": 65000.0}), \
+                 patch.object(trader, "public_get", return_value={
+                     "symbol": "BFUSDUSDT", "price": "1.0003"
+                 }) as ticker:
+                price, updated_at, source = trader.current_price_mark("BFUSDUSDT", "global")
+            self.assertEqual(price, 1.0003)
+            self.assertIn("sembol bazlı", source)
+            self.assertTrue(updated_at)
+            ticker.assert_called_once_with("/api/v3/ticker/price", {"symbol": "BFUSDUSDT"})
+        finally:
+            trader.price_cache["ticker_ts"] = old_ts
+            trader.price_cache["ticker_prices"] = old_prices
+
+    def test_tr_position_uses_symbol_specific_rest_ticker_when_ws_pair_is_quiet(self):
+        trader.tr_ws_prices.clear()
+        trader.tr_symbol_price_cache.clear()
+        old_last_call = trader.tr_api_last_call
+        old_backoff = trader.tr_api_backoff_until
+        trader.tr_api_last_call = 0.0
+        trader.tr_api_backoff_until = 0.0
+        response = Mock(status_code=200)
+        response.json.return_value = {"symbol": "OPTRY", "price": "3.162"}
+        try:
+            with patch.object(trader.requests, "get", return_value=response) as request, \
+                 patch.object(trader.time, "sleep"):
+                price, updated_at, source = trader.current_price_mark("OPTRY", "tr")
+            self.assertEqual(price, 3.162)
+            self.assertIn("sembol bazlı", source)
+            self.assertTrue(updated_at)
+            request.assert_called_once_with(
+                trader.BINANCE_TR_KLINES_URL.rsplit("/", 1)[0] + "/ticker/price",
+                params={"symbol": "OPTRY"}, timeout=12
+            )
+        finally:
+            trader.tr_api_last_call = old_last_call
+            trader.tr_api_backoff_until = old_backoff
+            trader.tr_symbol_price_cache.clear()
+
 if __name__ == "__main__":
     unittest.main()
 
