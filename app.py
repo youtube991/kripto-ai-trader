@@ -196,21 +196,49 @@ def set_setting(key, value):
 def now():
     return datetime.now(timezone.utc).isoformat()
 
+def okx_public_get(path, params=None):
+    """Unauthenticated OKX public market-data fallback for shared-host Binance IP bans."""
+    response = requests.get("https://www.okx.com/api/v5" + path, params=params, timeout=15)
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or str(payload.get("code")) != "0":
+        raise RuntimeError("OKX piyasa verisi geçerli yanıt vermedi")
+    return payload.get("data") or []
+
+
+def okx_symbol_to_binance(inst_id):
+    parts = str(inst_id or "").split("-")
+    return "".join(parts) if len(parts) == 2 else ""
+
+
 def get_24h_tickers():
-    """Share the relatively expensive 24h ticker snapshot between both scanners."""
+    """Share one 24h snapshot; fall back to OKX when Binance blocks the hosting IP."""
     current = time.monotonic()
     with ticker_24h_cache_lock:
         if ticker_24h_cache["data"] and current - ticker_24h_cache["ts"] < 120:
             return ticker_24h_cache["data"]
     try:
         data = public_get("/api/v3/ticker/24hr")
-    except Exception:
-        # During a Binance ban/outage, keep the last good snapshot available for display.
-        with ticker_24h_cache_lock:
-            if ticker_24h_cache["data"]:
-                log.warning("24h ticker güncel değil; son başarılı önbellek kullanılıyor.")
-                return ticker_24h_cache["data"]
-        raise
+    except Exception as binance_error:
+        try:
+            okx_rows = okx_public_get("/market/tickers", {"instType": "SPOT"})
+            data = []
+            for row in okx_rows:
+                symbol = okx_symbol_to_binance(row.get("instId"))
+                if not symbol or not symbol.endswith("USDT"):
+                    continue
+                data.append({"symbol": symbol, "lastPrice": row.get("last", "0"),
+                             "quoteVolume": row.get("volCcy24h", "0"),
+                             "source": "OKX"})
+            if not data:
+                raise RuntimeError("OKX üzerinde taranabilir USDT spot paritesi bulunamadı")
+            log.warning("Binance ticker erişilemedi; piyasa taraması OKX verisine geçti: %s", binance_error)
+        except Exception as fallback_error:
+            with ticker_24h_cache_lock:
+                if ticker_24h_cache["data"]:
+                    log.warning("İki veri kaynağı da erişilemedi; son başarılı ticker önbelleği kullanılıyor.")
+                    return ticker_24h_cache["data"]
+            raise RuntimeError("Binance ve OKX piyasa verisi alınamadı: " + str(fallback_error)[:180]) from binance_error
     with ticker_24h_cache_lock:
         ticker_24h_cache["data"] = data
         ticker_24h_cache["ts"] = time.monotonic()
@@ -252,7 +280,27 @@ def public_get(path, params=None):
     return response.json()
 
 def get_klines(symbol, interval="15m", limit=120):
-    return public_get("/api/v3/klines", {"symbol": symbol, "interval": interval, "limit": limit})
+    """Prefer Binance candles, transparently fall back to equivalent OKX USDT spot candles."""
+    try:
+        return public_get("/api/v3/klines", {"symbol": symbol, "interval": interval, "limit": limit})
+    except Exception as binance_error:
+        raw = str(symbol).upper()
+        if not raw.endswith("USDT"):
+            raise
+        inst_id = raw[:-4] + "-USDT"
+        try:
+            rows = okx_public_get("/market/candles", {"instId": inst_id, "bar": interval, "limit": str(limit)})
+            # OKX returns newest-first; normalize to Binance's oldest-first six-field layout.
+            normalized = []
+            for row in reversed(rows):
+                if len(row) < 6:
+                    continue
+                normalized.append([int(row[0]), row[1], row[2], row[3], row[4], row[5]])
+            if not normalized:
+                raise RuntimeError("OKX mum verisi boş")
+            return normalized
+        except Exception as fallback_error:
+            raise RuntimeError("Binance ve OKX mum verisi alınamadı: " + str(fallback_error)[:160]) from binance_error
 
 def indicators(klines):
     closes = [float(k[4]) for k in klines]
@@ -500,9 +548,10 @@ def scan_market():
         return results
     except Exception as e:
         with lock:
-            state["scan_error"] = str(e)
-            state["market_status"] = "Veri bağlantısı hatası"
-        raise
+            state["scan_error"] = str(e)[:220]
+            state["market_status"] = "Veri kaynağına erişilemiyor"
+        log.error("Ana piyasa taraması veri kaynağı hatası: %s", e)
+        return []
 
 
 def fast_scan_market():
@@ -592,9 +641,20 @@ def get_all_spot_prices(max_age=30):
         if prices and now_mono - cached_at < max_age:
             return prices
     try:
-        tickers = public_get("/api/v3/ticker/price")
-        fresh = {item["symbol"]: float(item["price"]) for item in tickers
-                 if item.get("symbol") and item.get("price")}
+        try:
+            tickers = public_get("/api/v3/ticker/price")
+            fresh = {item["symbol"]: float(item["price"]) for item in tickers
+                     if item.get("symbol") and item.get("price")}
+        except Exception as binance_error:
+            rows = okx_public_get("/market/tickers", {"instType": "SPOT"})
+            fresh = {}
+            for item in rows:
+                symbol = okx_symbol_to_binance(item.get("instId"))
+                if symbol and item.get("last"):
+                    fresh[symbol] = float(item["last"])
+            if not fresh:
+                raise RuntimeError("Binance ve OKX fiyat verisi alınamadı") from binance_error
+            log.warning("Canlı fiyatlar Binance yerine OKX public ticker kaynağından alınıyor.")
         with lock:
             price_cache["ticker_prices"] = fresh
             price_cache["ticker_ts"] = time.monotonic()
@@ -941,8 +1001,13 @@ def control():
 
 @app.post("/scan")
 def scan():
-    try: scan_market(); flash("Piyasa taraması tamamlandı.")
-    except Exception as e: flash("Tarama başarısız: " + str(e)[:150])
+    results = scan_market()
+    if results:
+        flash("Piyasa taraması tamamlandı: %s coin analiz edildi." % len(results))
+    else:
+        with lock:
+            reason = state.get("scan_error") or "Henüz kullanılabilir piyasa verisi yok."
+        flash("Piyasa taraması tamamlanamadı: " + str(reason)[:180])
     return redirect(url_for("index"))
 
 @app.get("/api/prices")
