@@ -88,7 +88,7 @@ def analyze_opportunities(history, now_ms=None, min_score=48):
             breakout_score = 85.0 if breakout else (25.0 if price >= prior_high * 0.997 else 0.0)
             if breakout:
                 reasons.append("Son 5 dakikanın gözlenen tepe seviyesi yukarı kırıldı")
-            components["kir ilim"] = round(breakout_score)
+            components["kirilim"] = round(breakout_score)
 
             liquidity_ok = quote_volume_24h >= 1_000_000 and spread_pct <= 0.25 and depth_total >= 2_000
             liquidity_score = 0.0
@@ -103,9 +103,9 @@ def analyze_opportunities(history, now_ms=None, min_score=48):
                 reasons.append("24 saatlik hacim, alış-satış farkı ve ilk kademe derinliği yeterli")
 
             weights = {"hacim": 0.25, "momentum": 0.20, "alim_baskisi": 0.20,
-                       "kir ilim": 0.20, "likidite": 0.15}
+                       "kirilim": 0.20, "likidite": 0.15}
             score = round(sum(components[key] * weight for key, weight in weights.items()))
-            active = sum(1 for key in ("hacim", "momentum", "alim_baskisi", "kir ilim")
+            active = sum(1 for key in ("hacim", "momentum", "alim_baskisi", "kirilim")
                          if components[key] >= 35)
             if score < min_score or active < 2 or not liquidity_ok:
                 continue
