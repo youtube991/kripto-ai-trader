@@ -853,10 +853,20 @@ def backfill_tr_candles_once(symbols):
                     continue
                 item = {"row": row, "closed": index < len(recent_rows) - 1}
                 normalized.append(item)
-                if item["closed"]:
-                    persist_tr_candle(market_symbol, "15m", item)
+            # Keep a valid REST snapshot in memory even if persistence is temporarily offline.
             with tr_ws_klines_lock:
                 tr_ws_klines[(market_symbol, "15m")] = normalized
+            persistence_error = None
+            for item in normalized:
+                if item["closed"]:
+                    try:
+                        persist_tr_candle(market_symbol, "15m", item)
+                    except Exception as exc:
+                        persistence_error = exc
+                        break
+            if persistence_error:
+                log.warning("Binance TR geçmiş mumları RAM'e alındı ancak veritabanına yazılamadı: %s",
+                            str(persistence_error)[:160])
             closed_count = sum(1 for item in normalized if item["closed"])
             log.info("Binance TR resmî REST geçmişi alındı: %s · %s/60 kapanmış mum.", market_symbol, closed_count)
         except Exception as exc:
