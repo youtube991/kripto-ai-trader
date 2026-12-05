@@ -843,16 +843,11 @@ def backfill_tr_candles_once(symbols):
                 raise RuntimeError("Binance TR geçmiş mum yanıt biçimi geçersiz")
             if not isinstance(rows, list):
                 raise RuntimeError("Binance TR geçmiş mum listesi geçersiz")
-            normalized = []
-            recent_rows = rows[-121:]
-            for index, raw in enumerate(recent_rows):
-                if not isinstance(raw, (list, tuple)) or len(raw) < 6:
-                    continue
-                row = [int(raw[0]), str(raw[1]), str(raw[2]), str(raw[3]), str(raw[4]), str(raw[5])]
-                if row[0] <= 0 or min(float(row[1]), float(row[2]), float(row[3]), float(row[4])) <= 0:
-                    continue
-                item = {"row": row, "closed": index < len(recent_rows) - 1}
-                normalized.append(item)
+            validated_rows = normalize_market_klines(rows[-121:], "Binance TR", "15m")
+            normalized = [
+                {"row": row[:6], "closed": bool(row[6])}
+                for row in validated_rows
+            ]
             # Keep a valid REST snapshot in memory even if persistence is temporarily offline.
             with tr_ws_klines_lock:
                 tr_ws_klines[(market_symbol, "15m")] = normalized
