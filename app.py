@@ -76,6 +76,14 @@ tr_ws_last_message_at = None
 tr_ws_last_event_at = None
 tr_ws_total_messages = 0
 tr_ws_last_message_symbol_count = 0
+# Dedicated top-of-book stream for open TR paper positions; isolated from scanner feeds.
+tr_position_book_prices = {}
+tr_position_book_lock = threading.RLock()
+tr_position_book_symbols = set()
+tr_position_book_client = None
+tr_position_book_connected = False
+tr_position_book_thread_started = False
+tr_position_book_manager_started = False
 TR_WS_KLINE_BASE_URL = os.getenv("BINANCE_TR_KLINE_WS_URL", "wss://stream-cloud.binance.tr/stream")
 tr_ws_klines = {}
 tr_ws_klines_lock = threading.RLock()
@@ -744,6 +752,125 @@ def get_tr_websocket_price(symbol, max_age=15):
         if not item or time.monotonic() - item.get("received_monotonic", 0) > max_age:
             return None
         return dict(item)
+
+
+def update_tr_position_book_prices(message):
+    """Cache best bid/ask snapshots for open TR positions from Binance TR depth5 streams."""
+    global tr_position_book_last_message_at
+    try:
+        payload = json.loads(message) if isinstance(message, str) else message
+        if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+            payload = payload["data"]
+        if not isinstance(payload, dict):
+            return 0
+        symbol = str(payload.get("s") or "").replace("_", "").upper()
+        bids, asks = payload.get("bids") or [], payload.get("asks") or []
+        if not symbol or not bids or not asks:
+            return 0
+        bid = float(bids[0][0])
+        ask = float(asks[0][0])
+        if bid <= 0 or ask < bid:
+            return 0
+        received = time.monotonic()
+        updated_at = now()
+        with tr_position_book_lock:
+            tr_position_book_prices[symbol] = {
+                "bid": bid, "ask": ask, "price": bid,
+                "updated_at": updated_at, "received_monotonic": received,
+            }
+            tr_position_book_last_message_at = updated_at
+        return 1
+    except (TypeError, ValueError, IndexError, KeyError) as exc:
+        log.warning("Binance TR açık pozisyon order-book mesajı çözümlenemedi: %s", str(exc)[:140])
+        return 0
+
+
+def tr_position_book_manager_worker():
+    """Refresh the dedicated depth subscriptions only when the open TR position set changes."""
+    global tr_position_book_symbols, tr_position_book_client
+    while True:
+        try:
+            symbols = {
+                str(row.get("symbol") or "").replace("_", "").upper()
+                for row in open_positions() if (row.get("exchange") or "global") == "tr"
+            }
+            symbols.discard("")
+            with tr_position_book_lock:
+                changed = symbols != tr_position_book_symbols
+                if changed:
+                    tr_position_book_symbols = symbols
+                    client = tr_position_book_client
+                else:
+                    client = None
+            if changed:
+                log.info("Binance TR açık pozisyon fiyat abonelikleri güncellendi: %s",
+                         ",".join(sorted(symbols)) if symbols else "açık TR pozisyonu yok")
+                if client is not None:
+                    client.close()
+        except Exception as exc:
+            log.warning("Açık TR pozisyon abonelik listesi okunamadı: %s", str(exc)[:140])
+        time.sleep(10)
+
+
+def tr_position_book_worker():
+    """Maintain a separate, dynamic depth5 stream for currently open TR positions."""
+    global tr_position_book_client, tr_position_book_connected
+    if websocket is None:
+        log.error("Binance TR pozisyon order-book WebSocket başlatılamadı: websocket-client paketi kurulu değil.")
+        return
+    while True:
+        with tr_position_book_lock:
+            symbols = sorted(tr_position_book_symbols)
+        if not symbols:
+            time.sleep(5)
+            continue
+        try:
+            streams = "/".join(f"{symbol.lower()}@depth5" for symbol in symbols)
+            url = TR_WS_KLINE_BASE_URL + "?streams=" + streams
+
+            def on_open(ws):
+                global tr_position_book_connected
+                tr_position_book_connected = True
+                log.info("Binance TR açık pozisyon order-book WebSocket bağlantısı kuruldu: %s", ",".join(symbols))
+
+            def on_message(ws, message):
+                update_tr_position_book_prices(message)
+
+            def on_error(ws, error):
+                log.warning("Binance TR açık pozisyon order-book WebSocket hatası: %s", str(error)[:160])
+
+            def on_close(ws, status_code, message):
+                global tr_position_book_connected
+                tr_position_book_connected = False
+                log.warning("Binance TR açık pozisyon order-book WebSocket kapandı: %s %s",
+                            status_code, str(message or "")[:100])
+
+            client = websocket.WebSocketApp(url, on_open=on_open, on_message=on_message,
+                                            on_error=on_error, on_close=on_close)
+            with tr_position_book_lock:
+                tr_position_book_client = client
+            client.run_forever(ping_interval=0, ping_timeout=None)
+        except Exception as exc:
+            tr_position_book_connected = False
+            log.warning("Binance TR açık pozisyon fiyat akışı yeniden bağlanacak: %s", str(exc)[:160])
+        finally:
+            with tr_position_book_lock:
+                if tr_position_book_client is locals().get("client"):
+                    tr_position_book_client = None
+        time.sleep(5)
+
+
+def start_tr_position_book_websocket():
+    global tr_position_book_thread_started, tr_position_book_manager_started
+    with tr_position_book_lock:
+        if not tr_position_book_manager_started:
+            tr_position_book_manager_started = True
+            threading.Thread(target=tr_position_book_manager_worker, daemon=True,
+                             name="binance-tr-position-book-manager").start()
+        if not tr_position_book_thread_started:
+            tr_position_book_thread_started = True
+            threading.Thread(target=tr_position_book_worker, daemon=True,
+                             name="binance-tr-position-book-websocket").start()
 
 
 def tr_websocket_worker():
@@ -1671,6 +1798,11 @@ def get_binance_tr_symbol_price(symbol, max_age=5):
 
 def current_price_mark(symbol, exchange_name="global"):
     if exchange_name == "tr":
+        key = str(symbol).replace("_", "").upper()
+        with tr_position_book_lock:
+            book = tr_position_book_prices.get(key)
+            if book and time.monotonic() - book.get("received_monotonic", 0) <= 5:
+                return float(book["bid"]), book["updated_at"], "Binance TR WebSocket (en iyi alış)"
         live = get_tr_websocket_price(symbol, max_age=15)
         if live:
             return float(live["price"]), live["updated_at"], "Binance TR WebSocket"
@@ -1983,6 +2115,7 @@ def ensure_worker():
         state["thread_started"] = True
     start_global_websocket()
     start_tr_websocket()
+    start_tr_position_book_websocket()
     threading.Thread(target=worker, daemon=True, name="market-worker").start()
 
 @app.route("/")
