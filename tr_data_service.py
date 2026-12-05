@@ -49,12 +49,14 @@ def _validate_rows(rows, interval):
     interval_ms = INTERVAL_MS[interval]
     unique = {}
     for row in rows:
-        if not isinstance(row, (list, tuple)) or len(row) < 7:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
             continue
         try:
             opened = int(row[0])
             o, h, low, close, volume = map(float, row[1:6])
-            close_time = int(row[6])
+            # Binance TR commonly returns compact six-field rows. In that
+            # format the close timestamp is implicit in the requested interval.
+            close_time = int(row[6]) if len(row) >= 7 else opened + interval_ms - 1
             if (opened <= 0 or opened > now_ms + 5000 or min(o, h, low, close) <= 0
                     or volume < 0 or h < max(o, close) or low > min(o, close) or h < low):
                 continue
@@ -99,9 +101,16 @@ def fetch_klines(symbol, interval, limit):
         raise RuntimeError(f"Binance TR HTTP {response.status_code}; {delay} saniye bekleniyor.")
     response.raise_for_status()
     payload = response.json()
-    if not isinstance(payload, dict) or payload.get("code") not in (0, "0"):
-        raise RuntimeError("Binance TR API yanıt kodu geçersiz.")
-    data = payload.get("data")
+    # Binance TR endpoints have returned both a raw kline array and the
+    # {code, data} envelope. Accept both documented-in-practice shapes.
+    if isinstance(payload, list):
+        data = payload
+    elif isinstance(payload, dict):
+        if payload.get("code") not in (0, "0", None):
+            raise RuntimeError("Binance TR API yanıt kodu geçersiz.")
+        data = payload.get("data")
+    else:
+        raise RuntimeError("Binance TR API mum yanıtı beklenmeyen formatta.")
     if not isinstance(data, list):
         raise RuntimeError("Binance TR API mum yanıtı liste değil.")
     rows = _validate_rows(data, interval)
@@ -116,6 +125,13 @@ def fetch_klines(symbol, interval, limit):
 def _authorized():
     supplied = request.headers.get("Authorization", "")
     return bool(TOKEN) and supplied == "Bearer " + TOKEN
+
+
+@app.route("/", methods=["GET", "HEAD"])
+def root():
+    # Render's default service probe checks the root path unless configured
+    # otherwise; return a healthy response instead of a misleading 404.
+    return jsonify({"ok": True, "service": "isolated-binance-tr-market-data"})
 
 
 @app.get("/health")
