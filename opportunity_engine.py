@@ -139,7 +139,7 @@ def analyze_opportunities(history, now_ms=None, min_score=48):
                 fake_risk += 25; fake_reasons.append("Hacim teyidi zayıf")
             if buy_score < 25:
                 fake_risk += 20; fake_reasons.append("Alış kademesi üstünlüğü görünmüyor")
-            if spread_pct > 0.20:
+            if spread_pct is not None and spread_pct > 0.20:
                 fake_risk += 20; fake_reasons.append("Alış-satış farkı geniş")
             if c5 > 3.0:
                 fake_risk += 20; fake_reasons.append("Fiyat kısa sürede aşırı uzamış olabilir")
