@@ -321,6 +321,39 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(result[0]["lastPrice"], "65000")
         trader.ticker_24h_cache.update({"ts": 0.0, "data": []})
 
+    def test_tr_candle_persistence_and_restore(self):
+        import sqlite3
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        connection.execute("""CREATE TABLE market_candles (
+            symbol TEXT NOT NULL, interval TEXT NOT NULL, open_time INTEGER NOT NULL,
+            open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
+            close REAL NOT NULL, volume REAL NOT NULL, closed INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY(symbol, interval, open_time))""")
+        candle = {"row":[1700000000000,"100","105","99","103","250"],"closed":True}
+        with patch.object(trader, "db", return_value=connection):
+            trader.persist_tr_candle("BTCTRY", "15m", candle)
+            trader.tr_ws_klines.clear()
+            self.assertEqual(trader.load_tr_candle_history(["BTCTRY"]), 1)
+        restored = trader.tr_ws_klines[("BTCTRY","15m")]
+        self.assertEqual(restored[0]["row"][4], "103")
+        self.assertTrue(restored[0]["closed"])
+        connection.close()
+        trader.tr_ws_klines.clear()
+
+    def test_tr_websocket_persists_only_closed_candles(self):
+        trader.tr_ws_klines.clear()
+        with patch.object(trader, "persist_tr_candle") as persist:
+            open_message = {"e":"kline","s":"BTCTRY","k":{"i":"15m","t":1700000000000,
+                "o":"100","h":"105","l":"99","c":"103","v":"250","x":False}}
+            close_message = {"e":"kline","s":"BTCTRY","k":{"i":"15m","t":1700000000000,
+                "o":"100","h":"106","l":"99","c":"104","v":"300","x":True}}
+            self.assertEqual(trader.update_tr_websocket_klines(open_message), 1)
+            persist.assert_not_called()
+            self.assertEqual(trader.update_tr_websocket_klines(close_message), 1)
+            persist.assert_called_once()
+        trader.tr_ws_klines.clear()
+
     def test_historical_chart_endpoint_returns_exchange_specific_candles(self):
         sample = [[1700000000000, "100", "105", "99", "103", "250"]]
         with patch.object(trader, "get_klines", return_value=sample), \
