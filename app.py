@@ -667,18 +667,25 @@ def update_tr_websocket_klines(message):
         return 0
 
 
-def rank_tr_symbols_by_volume(markets, volume_snapshot, limit=3):
-    """Return active TR symbols ranked by 24h quote volume, never by API list order."""
+def rank_tr_symbols_by_volume(markets, volume_snapshot, limit=3, max_age_seconds=90, now_monotonic=None):
+    """Return active TR symbols ranked by fresh 24h quote volume, never API list order."""
+    current = time.monotonic() if now_monotonic is None else now_monotonic
     eligible = {
         str(m.get("symbol") or "").replace("_", "").upper()
         for m in markets if m.get("symbol")
     }
-    ranked = sorted(
-        ((symbol, float((volume_snapshot.get(symbol) or {}).get("quote_volume") or 0))
-         for symbol in eligible),
-        key=lambda pair: pair[1], reverse=True
-    )
-    return [symbol.lower() for symbol, volume in ranked if volume > 0][:max(1, int(limit))]
+    ranked = []
+    for symbol in eligible:
+        item = volume_snapshot.get(symbol) or {}
+        try:
+            volume = float(item.get("quote_volume") or 0)
+            received = float(item.get("received_monotonic") or 0)
+        except (TypeError, ValueError):
+            continue
+        if volume > 0 and received > 0 and current - received <= max_age_seconds:
+            ranked.append((symbol, volume))
+    ranked.sort(key=lambda pair: pair[1], reverse=True)
+    return [symbol.lower() for symbol, _ in ranked[:max(1, int(limit))]]
 
 
 def tr_kline_websocket_worker():
@@ -699,13 +706,11 @@ def tr_kline_websocket_worker():
             symbols = []
             while time.monotonic() < deadline:
                 with tr_ws_prices_lock:
-                    volumes = {
-                        str(symbol).replace("_", "").upper(): float(item.get("quote_volume") or 0)
+                    volume_snapshot = {
+                        str(symbol).replace("_", "").upper(): dict(item)
                         for symbol, item in tr_ws_prices.items()
                     }
-                symbols = rank_tr_symbols_by_volume(markets, {
-                    symbol: {"quote_volume": volume} for symbol, volume in volumes.items()
-                }, 3)
+                symbols = rank_tr_symbols_by_volume(markets, volume_snapshot, 3)
                 if len(symbols) >= min(3, len(markets)):
                     break
                 time.sleep(1)
@@ -832,11 +837,21 @@ def scan_binance_tr_market():
     """Independent Binance TR scanner. Failures never overwrite the Global scanner state."""
     try:
         markets = get_binance_tr_symbols()
-        # Bound REST load on the free web instance; every selected pair is verified as TR-listed.
         if not markets:
             raise RuntimeError("Binance TR'de taranabilecek aktif TRY/USDT spot paritesi bulunamadı")
-        # Live position marks are streamed; limit historical REST candle requests.
-        selected = markets[:3]
+        # Scanner and candle WebSocket must use the exact same liquid, currently streaming TR pairs.
+        with tr_ws_prices_lock:
+            volume_snapshot = {
+                str(symbol).replace("_", "").upper(): dict(item)
+                for symbol, item in tr_ws_prices.items()
+            }
+        selected_symbols = set(rank_tr_symbols_by_volume(markets, volume_snapshot, 3))
+        if not selected_symbols:
+            raise RuntimeError("Binance TR canlı hacim verisi bekleniyor; güvenli tarama ertelendi.")
+        selected = [
+            market for market in markets
+            if str(market.get("symbol") or "").replace("_", "").lower() in selected_symbols
+        ]
         results = []
         last_error = None
         for market in selected:
