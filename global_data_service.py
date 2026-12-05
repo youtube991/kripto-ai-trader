@@ -20,6 +20,9 @@ TOKEN = os.getenv("GLOBAL_DATA_SERVICE_TOKEN", "")
 MIN_SPACING = max(0.10, float(os.getenv("GLOBAL_DATA_MIN_REQUEST_SPACING_SECONDS", "0.15")))
 CACHE_SECONDS = max(15, int(os.getenv("GLOBAL_DATA_CACHE_SECONDS", "60")))
 TICKER_CACHE_SECONDS = max(8, int(os.getenv("GLOBAL_TICKER_CACHE_SECONDS", "15")))
+TR_API_URL = os.getenv("BINANCE_TR_KLINES_URL", "https://api.binance.me/api/v1/klines")
+TR_MIN_SPACING = max(2.0, float(os.getenv("TR_DATA_MIN_REQUEST_SPACING_SECONDS", "3")))
+TR_CACHE_SECONDS = max(15, int(os.getenv("TR_DATA_CACHE_SECONDS", "60")))
 INTERVAL_MS = {
     "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
     "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
@@ -32,6 +35,12 @@ _cooldown_until = 0.0
 _cache = {}
 _last_result = {"at": None, "endpoint": None, "symbol": None, "count": 0,
                 "source": None, "error": None, "upstream_status": None}
+_tr_lock = threading.RLock()
+_tr_last_call = 0.0
+_tr_cooldown_until = 0.0
+_tr_cache = {}
+_tr_last_result = {"at": None, "symbol": None, "count": 0, "source": None,
+                   "error": None, "upstream_status": None}
 
 
 def _retry_after(response):
