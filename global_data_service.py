@@ -101,6 +101,90 @@ def _request(path, params, cache_key, ttl):
     return data, False
 
 
+
+def _fetch_tr_klines(symbol, interval, limit):
+    global _tr_last_call, _tr_cooldown_until
+    key = (symbol, interval, limit)
+    current = time.monotonic()
+    with _tr_lock:
+        cached = _tr_cache.get(key)
+        if cached and current - cached["at"] <= TR_CACHE_SECONDS:
+            return cached["candles"], True
+        wait = _tr_cooldown_until - current
+        if wait > 0:
+            raise RuntimeError(f"Binance TR upstream cooldown active: {int(wait)} seconds.")
+        spacing = TR_MIN_SPACING - (current - _tr_last_call)
+        if spacing > 0:
+            time.sleep(spacing)
+        _tr_last_call = time.monotonic()
+    try:
+        response = requests.get(TR_API_URL,
+                                params={"symbol": symbol, "interval": interval, "limit": limit},
+                                timeout=15)
+    except Exception as exc:
+        detail = f"Binance TR connection error: {str(exc)[:150]}"
+        with _tr_lock:
+            _tr_last_result.update({"at": datetime.now(timezone.utc).isoformat(),
+                                    "symbol": symbol, "error": detail, "upstream_status": None})
+        raise RuntimeError(detail) from exc
+    if response.status_code in (418, 429):
+        delay = _retry_after(response)
+        with _tr_lock:
+            _tr_cooldown_until = max(_tr_cooldown_until, time.monotonic() + delay)
+            _tr_last_result.update({"at": datetime.now(timezone.utc).isoformat(),
+                                    "symbol": symbol, "error": f"HTTP {response.status_code}; {delay}s cooldown",
+                                    "upstream_status": response.status_code})
+        raise RuntimeError(f"Binance TR upstream HTTP {response.status_code}; retry after {delay}s.")
+    try:
+        response.raise_for_status()
+        payload = response.json()
+    except Exception as exc:
+        detail = f"Binance TR upstream HTTP/JSON error {response.status_code}: {str(getattr(response, 'text', '') or exc)[:160]}"
+        with _tr_lock:
+            _tr_last_result.update({"at": datetime.now(timezone.utc).isoformat(),
+                                    "symbol": symbol, "error": detail,
+                                    "upstream_status": response.status_code})
+        raise RuntimeError(detail) from exc
+    if isinstance(payload, list):
+        raw_rows = payload
+    elif isinstance(payload, dict) and payload.get("code") in (0, "0", None):
+        raw_rows = payload.get("data")
+    else:
+        raw_rows = None
+    if not isinstance(raw_rows, list):
+        raise RuntimeError("Binance TR returned an invalid kline payload.")
+    now_ms = int(time.time() * 1000)
+    interval_ms = INTERVAL_MS[interval]
+    unique = {}
+    for row in raw_rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        try:
+            opened = int(row[0])
+            o, h, low, close, volume = map(float, row[1:6])
+            close_time = int(row[6]) if len(row) >= 7 else opened + interval_ms - 1
+            if (opened <= 0 or opened > now_ms + 5000 or min(o, h, low, close) <= 0
+                    or volume < 0 or h < max(o, close) or low > min(o, close) or h < low
+                    or close_time > now_ms):
+                continue
+            unique[opened] = [opened, str(row[1]), str(row[2]), str(row[3]),
+                              str(row[4]), str(row[5]), close_time]
+        except (TypeError, ValueError, OverflowError):
+            continue
+    candles = [unique[key] for key in sorted(unique)]
+    if not candles:
+        raise RuntimeError("Binance TR returned no valid completed candles.")
+    if now_ms - candles[-1][0] > interval_ms * 2:
+        raise RuntimeError("Binance TR candle history is stale.")
+    with _tr_lock:
+        _tr_cache[key] = {"at": time.monotonic(), "candles": candles}
+        _tr_last_result.update({"at": datetime.now(timezone.utc).isoformat(),
+                                "symbol": symbol, "count": len(candles),
+                                "source": "Binance TR REST via Oregon gateway",
+                                "error": None, "upstream_status": response.status_code})
+    return candles, False
+
+
 def _authorized():
     supplied = request.headers.get("Authorization", "")
     return bool(TOKEN) and supplied == "Bearer " + TOKEN
@@ -124,7 +208,9 @@ def health():
         return jsonify({"ok": True, "service": "independent-global-market-data",
                         "token_configured": bool(TOKEN),
                         "cooldown_seconds": max(0, int(_cooldown_until - time.monotonic())),
-                        "cache_entries": len(_cache), "last_result": dict(_last_result)})
+                        "cache_entries": len(_cache), "last_result": dict(_last_result),
+                        "tr_cooldown_seconds": max(0, int(_tr_cooldown_until - time.monotonic())),
+                        "tr_last_result": dict(_tr_last_result)})
 
 
 @app.get("/v1/klines")
@@ -235,3 +321,38 @@ def tickers():
         if retry_after:
             response.headers["Retry-After"] = str(retry_after)
         return response, 503
+
+@app.get("/v1/tr-klines")
+def tr_klines():
+    if not _authorized():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    symbol = str(request.args.get("symbol", "")).replace("_", "").upper()
+    interval = str(request.args.get("interval", "15m"))
+    try:
+        limit = int(request.args.get("limit", "120"))
+    except ValueError:
+        return jsonify({"ok": False, "error": "invalid limit"}), 400
+    if (not symbol.isalnum() or len(symbol) < 5 or len(symbol) > 24
+            or interval not in INTERVAL_MS or not 60 <= limit <= 120):
+        return jsonify({"ok": False, "error": "invalid symbol, interval or limit"}), 400
+    try:
+        candles, cached = _fetch_tr_klines(symbol, interval, limit)
+        return jsonify({"ok": True, "symbol": symbol, "interval": interval,
+                        "count": len(candles), "cached": cached,
+                        "source": "Binance TR native candles via independent gateway",
+                        "candles": candles[-limit:]})
+    except Exception as exc:
+        error = str(exc)[:220]
+        with _tr_lock:
+            _tr_last_result.update({"at": datetime.now(timezone.utc).isoformat(),
+                                    "symbol": symbol, "error": error})
+            retry_after = max(0, int(_tr_cooldown_until - time.monotonic()))
+            last_result = dict(_tr_last_result)
+        log.warning("Binance TR gateway request failed (%s, %s): %s", symbol, interval, error)
+        result = jsonify({"ok": False, "symbol": symbol, "error": error,
+                          "upstream_status": last_result.get("upstream_status"),
+                          "cooldown_seconds": retry_after})
+        if retry_after:
+            result.headers["Retry-After"] = str(retry_after)
+        return result, 503
+
