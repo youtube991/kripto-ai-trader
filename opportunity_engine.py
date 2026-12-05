@@ -60,7 +60,8 @@ def analyze_opportunities(history, now_ms=None, min_score=48):
             ask = _number(item.get("ask"))
             bid_qty = _number(item.get("bid_qty"))
             ask_qty = _number(item.get("ask_qty"))
-            spread_pct = ((ask - bid) / price * 100.0) if bid > 0 and ask >= bid else 999.0
+            book_available = bid > 0 and ask > 0 and ask >= bid and (bid_qty + ask_qty) > 0
+            spread_pct = ((ask - bid) / price * 100.0) if book_available else None
             bid_notional = bid * bid_qty
             ask_notional = ask * ask_qty
             depth_total = bid_notional + ask_notional
@@ -90,17 +91,26 @@ def analyze_opportunities(history, now_ms=None, min_score=48):
                 reasons.append("Son 5 dakikanın gözlenen tepe seviyesi yukarı kırıldı")
             components["kirilim"] = round(breakout_score)
 
-            liquidity_ok = quote_volume_24h >= 1_000_000 and spread_pct <= 0.25 and depth_total >= 2_000
+            # The all-market mini-ticker is the reliable broad-universe feed. It
+            # has 24h turnover but no bid/ask; require materially higher turnover
+            # when live book confirmation is unavailable and penalize that risk.
+            if book_available:
+                liquidity_ok = (quote_volume_24h >= 1_000_000 and spread_pct <= 0.25
+                                and depth_total >= 2_000)
+            else:
+                liquidity_ok = quote_volume_24h >= 10_000_000
             liquidity_score = 0.0
             if quote_volume_24h > 0:
                 liquidity_score += min(45.0, quote_volume_24h / 1_000_000 * 4.5)
-            if spread_pct < 0.5:
+            if book_available and spread_pct < 0.5:
                 liquidity_score += max(0.0, 35.0 * (1.0 - spread_pct / 0.5))
-            if depth_total > 0:
+            if book_available and depth_total > 0:
                 liquidity_score += min(20.0, depth_total / 10_000 * 2.0)
             components["likidite"] = round(min(100.0, liquidity_score))
-            if liquidity_ok:
+            if liquidity_ok and book_available:
                 reasons.append("24 saatlik hacim, alış-satış farkı ve ilk kademe derinliği yeterli")
+            elif liquidity_ok:
+                reasons.append("24 saatlik işlem hacmi yüksek; anlık emir defteri teyidi henüz yok")
 
             weights = {"hacim": 0.25, "momentum": 0.20, "alim_baskisi": 0.20,
                        "kirilim": 0.20, "likidite": 0.15}
@@ -123,11 +133,13 @@ def analyze_opportunities(history, now_ms=None, min_score=48):
 
             fake_risk = 0
             fake_reasons = []
+            if not book_available:
+                fake_risk += 25; fake_reasons.append("Anlık alış-satış kademesi doğrulanamadı")
             if volume_score < 25:
                 fake_risk += 25; fake_reasons.append("Hacim teyidi zayıf")
             if buy_score < 25:
                 fake_risk += 20; fake_reasons.append("Alış kademesi üstünlüğü görünmüyor")
-            if spread_pct > 0.20:
+            if spread_pct is not None and spread_pct > 0.20:
                 fake_risk += 20; fake_reasons.append("Alış-satış farkı geniş")
             if c5 > 3.0:
                 fake_risk += 20; fake_reasons.append("Fiyat kısa sürede aşırı uzamış olabilir")
@@ -148,7 +160,9 @@ def analyze_opportunities(history, now_ms=None, min_score=48):
                 "fake_move_risk_label": "Yüksek" if fake_risk >= 60 else ("Orta" if fake_risk >= 30 else "Düşük"),
                 "risk_reasons": fake_reasons, "volume_ratio": round(volume_ratio, 2),
                 "change_1m": round(c1, 2), "change_3m": round(c3, 2), "change_5m": round(c5, 2),
-                "spread_pct": round(spread_pct, 3), "bid_depth_ratio": round(bid_depth_ratio, 3),
+                "spread_pct": round(spread_pct, 3) if spread_pct is not None else None,
+                "bid_depth_ratio": round(bid_depth_ratio, 3) if book_available else None,
+                "order_book_confirmed": book_available,
                 "quote_volume_24h": round(quote_volume_24h, 2), "top_book_depth": round(depth_total, 2),
                 "data_age_seconds": round(max(0, age_ms) / 1000, 1),
                 "analysis_model": "Açıklanabilir çok faktörlü skor; eğitilmiş LightGBM olasılığı bu akışta henüz yok",

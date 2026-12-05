@@ -56,7 +56,7 @@ TR_KLINES_CACHE_SECONDS = max(60, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS
 # Subscribe more than a handful of liquid TR markets so candle history warms in parallel.
 TR_KLINE_SUBSCRIPTION_LIMIT = max(3, min(20, int(os.getenv("TR_KLINE_SUBSCRIPTION_LIMIT", "10"))))
 TR_WS_URL = os.getenv("BINANCE_TR_WS_URL", "wss://stream-cloud.binance.tr/ws/!miniTicker@arr")
-GLOBAL_WS_URL = os.getenv("BINANCE_GLOBAL_WS_URL", "wss://stream.binance.com:9443/ws/!ticker@arr")
+GLOBAL_WS_URL = os.getenv("BINANCE_GLOBAL_WS_URL", "wss://stream.binance.com:9443/ws/!miniTicker@arr")
 global_ws_prices = {}
 global_ws_prices_lock = threading.RLock()
 global_radar_history = {}
@@ -566,11 +566,17 @@ def record_global_radar_tick(symbol, price, quote_volume, event_ms, ticker=None)
     minute = int(event_ms // 60000)
     ticker = ticker or {}
     market = {
-        "bid": float(ticker.get("b") or 0), "bid_qty": float(ticker.get("B") or 0),
-        "ask": float(ticker.get("a") or 0), "ask_qty": float(ticker.get("A") or 0),
         "quote_volume_24h": float(ticker.get("q") or 0),
         "high_24h": float(ticker.get("h") or 0), "low_24h": float(ticker.get("l") or 0),
     }
+    # Mini-ticker frames do not contain book quotes; preserve the separate bookTicker snapshot.
+    for key, source_key in (("bid", "b"), ("bid_qty", "B"), ("ask", "a"), ("ask_qty", "A")):
+        try:
+            value = float(ticker.get(source_key) or 0)
+            if value > 0:
+                market[key] = value
+        except (TypeError, ValueError):
+            pass
     with global_radar_history_lock:
         item = global_radar_history.get(symbol)
         if item is None:
@@ -2183,6 +2189,7 @@ def api_status():
                         "global_websocket_stream_healthy": bool(global_ws_connected and global_message_age is not None and global_message_age <= 30),
                         "global_websocket_total_messages": global_message_count,
                         "global_websocket_symbols_cached": len(global_cached_symbols),
+
                         "tr_websocket_connected": tr_ws_connected,
                         "tr_kline_websocket_connected": tr_kline_connected_snapshot,
                         "tr_kline_websocket_last_message_at": tr_kline_last_message_snapshot,
