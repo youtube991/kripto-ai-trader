@@ -769,22 +769,27 @@ def persist_tr_candle(symbol, interval, item):
 
 
 def load_tr_candle_history(symbols):
-    """Restore recent TR-native completed candles from the persistent database."""
+    """Restore recent TR-native completed candles; DB outages must not block live streams."""
     restored = 0
-    with db() as c:
-        for symbol in symbols:
-            rows = c.execute("""SELECT open_time, open, high, low, close, volume
-                FROM market_candles WHERE symbol=? AND interval=? AND closed=TRUE
-                ORDER BY open_time DESC LIMIT 121""", (str(symbol).upper(), "15m")).fetchall()
-            history = [{
-                "row": [int(row["open_time"]), str(row["open"]), str(row["high"]),
-                        str(row["low"]), str(row["close"]), str(row["volume"])],
-                "closed": True
-            } for row in reversed(rows)]
-            if history:
-                with tr_ws_klines_lock:
-                    tr_ws_klines[(str(symbol).upper(), "15m")] = history
-                restored += len(history)
+    try:
+        with db() as c:
+            for symbol in symbols:
+                rows = c.execute("""SELECT open_time, open, high, low, close, volume
+                    FROM market_candles WHERE symbol=? AND interval=? AND closed=TRUE
+                    ORDER BY open_time DESC LIMIT 121""", (str(symbol).upper(), "15m")).fetchall()
+                history = [{
+                    "row": [int(row["open_time"]), str(row["open"]), str(row["high"]),
+                            str(row["low"]), str(row["close"]), str(row["volume"])],
+                    "closed": True
+                } for row in reversed(rows)]
+                if history:
+                    with tr_ws_klines_lock:
+                        tr_ws_klines[(str(symbol).upper(), "15m")] = history
+                    restored += len(history)
+    except Exception as exc:
+        log.warning("Binance TR mum geçmişi veritabanından geri yüklenemedi; canlı WebSocket biriktirmesi sürdürülecek: %s",
+                    str(exc)[:160])
+        return restored
     if restored:
         log.info("Binance TR geçmişi kalıcı veritabanından geri yüklendi: %s tamamlanmış mum.", restored)
     return restored
