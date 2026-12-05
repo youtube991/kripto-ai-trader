@@ -667,6 +667,20 @@ def update_tr_websocket_klines(message):
         return 0
 
 
+def rank_tr_symbols_by_volume(markets, volume_snapshot, limit=3):
+    """Return active TR symbols ranked by 24h quote volume, never by API list order."""
+    eligible = {
+        str(m.get("symbol") or "").replace("_", "").upper()
+        for m in markets if m.get("symbol")
+    }
+    ranked = sorted(
+        ((symbol, float((volume_snapshot.get(symbol) or {}).get("quote_volume") or 0))
+         for symbol in eligible),
+        key=lambda pair: pair[1], reverse=True
+    )
+    return [symbol.lower() for symbol, volume in ranked if volume > 0][:max(1, int(limit))]
+
+
 def tr_kline_websocket_worker():
     """Subscribe only to the three TR pairs selected by the independent TR scanner."""
     global tr_ws_kline_connected
@@ -689,15 +703,9 @@ def tr_kline_websocket_worker():
                         str(symbol).replace("_", "").upper(): float(item.get("quote_volume") or 0)
                         for symbol, item in tr_ws_prices.items()
                     }
-                eligible = {
-                    str(m.get("symbol") or "").replace("_", "").upper()
-                    for m in markets if m.get("symbol")
-                }
-                ranked = sorted(
-                    ((symbol, volumes.get(symbol, 0.0)) for symbol in eligible),
-                    key=lambda pair: pair[1], reverse=True
-                )
-                symbols = [symbol.lower() for symbol, volume in ranked if volume > 0][:3]
+                symbols = rank_tr_symbols_by_volume(markets, {
+                    symbol: {"quote_volume": volume} for symbol, volume in volumes.items()
+                }, 3)
                 if len(symbols) >= min(3, len(eligible)):
                     break
                 time.sleep(1)
