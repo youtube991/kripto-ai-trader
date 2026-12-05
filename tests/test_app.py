@@ -321,5 +321,37 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(result[0]["lastPrice"], "65000")
         trader.ticker_24h_cache.update({"ts": 0.0, "data": []})
 
+    def test_historical_chart_endpoint_returns_exchange_specific_candles(self):
+        sample = [[1700000000000, "100", "105", "99", "103", "250"]]
+        with patch.object(trader, "get_klines", return_value=sample), \
+             patch.dict(trader.market_data_sources, {"BTCUSDT": "Binance Global"}):
+            response = trader.app.test_client().get(
+                "/api/klines?exchange=global&symbol=BTCUSDT&interval=15m",
+                headers={"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()},
+            )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["source"], "Binance Global")
+        self.assertEqual(payload["candles"][0]["close"], 103.0)
+
+    def test_historical_chart_tr_uses_partial_native_websocket_history(self):
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = {"BTCTRY"}
+        trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
+        trader.tr_ws_klines[("BTCTRY", "15m")] = [
+            {"row": [1700000000000, "100", "105", "99", "103", "250"], "closed": True}
+        ]
+        with patch.object(trader, "get_binance_tr_klines", side_effect=AssertionError("REST must not be called")):
+            response = trader.app.test_client().get(
+                "/api/klines?exchange=tr&symbol=BTCTRY&interval=15m",
+                headers={"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()},
+            )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["source"], "Binance TR WebSocket")
+        self.assertEqual(payload["count"], 1)
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = set()
+
 if __name__ == "__main__":
     unittest.main()
