@@ -45,9 +45,54 @@
 <h4>3. Erken fırsat</h4><p class="muted">Hacim, fiyat ivmesi ve yukarı yönlü fiyat adımlarını birlikte değerlendirir. Yukarı adım oranı gerçek emir defteri alım baskısı değil, fiyat akışı göstergesidir.</p><div class="scroll"><table><thead><tr><th>Coin</th><th>Fiyat</th><th>Hacim oranı</th><th>3 dk değişim</th><th>Yukarı adım oranı</th><th>Skor</th></tr></thead><tbody id="fast-early-body"><tr><td colspan="6">Veri bekleniyor.</td></tr></tbody></table></div>
 <h4>Herhangi bir aşamada yakalananlar</h4><div class="scroll"><table><thead><tr><th>Coin</th><th>Fiyat</th><th>Bulunduğu aşamalar</th><th>Skor</th></tr></thead><tbody id="fast-radar-body"><tr><td colspan="4">Veri bekleniyor.</td></tr></tbody></table></div>
 <p class="muted">Hacim, Binance mini-ticker'ın 24 saatlik kotasyon hacmindeki pozitif değişimden türetilen yaklaşık göstergedir; pencere dışına çıkan eski işlemler nedeniyle bire bir mum hacmi değildir. Hacim karşılaştırması için geçmiş referansın ısınması gerekir. Sinyaller kâr garantisi vermez.</p></section>
+<section class="card"><h3>🎯 Fırsat tespit ve risk analiz motoru</h3>
+<p class="muted">En güçlü Binance Global adayları fırsat puanına göre sıralanır. Hacim patlaması, momentum, en iyi alış/satış kademesi, fiyat kırılımı ve likidite ayrı ayrı puanlanır. Sonuçlar otomatik emir açmaz.</p>
+<p id="opportunity-engine-status" class="muted">Piyasa verisi bekleniyor…</p>
+<div class="scroll"><table><thead><tr><th>Coin / Borsa</th><th>Fırsat puanı</th><th>Yükseliş başlangıç sinyalleri</th><th>Giriş bölgesi</th><th>Stop / Risk</th><th>Hedef 1</th><th>Hedef 2</th><th>Hedef 3</th><th>Güvenilirlik</th><th>Sahte hareket riski</th></tr></thead><tbody id="opportunity-engine-body"><tr><td colspan="10">Henüz yeterli veri yok.</td></tr></tbody></table></div>
+<p class="muted">Alım baskısı, canlı en iyi alış/satış kademelerindeki görünen miktar dengesinden türetilir; gerçekleşmiş market-alış işlemi veya tüm emir defteri değildir. Hacim oranı, 24 saatlik kayan kotasyon hacminin pozitif farkından yaklaşık hesaplanır. Giriş/stop/hedefler teknik senaryodur, gerçekleşme garantisi değildir.</p>
+<p class="muted">Model durumu: Açıklanabilir çok faktörlü risk skoru aktif. Eğitilmiş LightGBM olasılığı bu canlı veri akışına henüz bağlanmadı; puan, doğrulanmış yükseliş olasılığı değildir.</p></section>
 <section class="card"><h3>Açık pozisyonlar <small id="position-count"></small></h3><p class="muted">Anlık kâr/zarar tahmini; işlem ücretleri dâhil. İz süren stop, +1R seviyesinden sonra devreye girer. <span id="position-feed-status">Fiyat akışı kontrol ediliyor…</span></p><div class="scroll"><table><thead><tr><th>Borsa / Parite</th><th>Giriş</th><th>Anlık</th><th>Miktar</th><th>Açık K/Z</th><th>Koruma stopu</th><th>Hedef</th><th>En yüksek</th><th>Mod</th></tr></thead><tbody id="positions-body">{% for t in positions %}<tr><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.5f'|format(t.amount)}}</td><td>—</td><td>{{'%.6f'|format(t.trailing_stop or t.stop)}}</td><td>{{'%.6f'|format(t.target)}}</td><td>{{'%.6f'|format(t.high_water or t.entry)}}</td><td>{{t.mode}}</td></tr>{% else %}<tr><td colspan="9">Açık pozisyon yok.</td></tr>{% endfor %}</tbody></table></div></section>
 <section class="card"><h3>İşlem geçmişi</h3><div class="scroll"><table><tr><th>Tarih</th><th>Borsa / Parite</th><th>Coin</th><th>Giriş</th><th>Çıkış</th><th>K/Z</th><th>Durum</th><th>Neden</th></tr>{% for t in trades %}<tr><td>{{t.opened_at[:16]}}</td><td>{{(t.exchange or 'global')|upper}} / {{t.quote_asset or 'USDT'}}</td><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.exit) if t.exit else '-'}}</td><td>{{'%.3f'|format(t.pnl)}}</td><td>{{t.status}}</td><td>{{t.reason or '-'}}</td></tr>{% else %}<tr><td colspan="8">Henüz işlem yok.</td></tr>{% endfor %}</table></div></section>
 <p class="muted">Bilgilendirme: Sinyaller kural tabanlıdır, yatırım tavsiyesi veya kâr garantisi değildir. Canlı emirler bu dağıtımda kapalıdır. Ücretsiz sunucuda yerel SQLite verileri yeniden başlatmalarda kaybolabilir.</p><p><a href="/api/status" style="color:#6ba8ff">API durum verisi</a> · <a href="/api/trades" style="color:#6ba8ff">İşlem verisi</a></p><script>
+(function(){
+ const body=document.getElementById("opportunity-engine-body");
+ const status=document.getElementById("opportunity-engine-status");
+ if(!body||!status)return;
+ const fmt=(v,n=8)=>Number(v).toLocaleString("en-US",{maximumFractionDigits:n});
+ function cell(row,value){const td=document.createElement("td");td.textContent=value;row.appendChild(td);}
+ function render(rows){
+  body.replaceChildren();
+  if(!rows||!rows.length){const tr=document.createElement("tr");cell(tr,"Şu anda tüm filtreleri geçen güçlü aday yok.");body.appendChild(tr);return;}
+  rows.forEach(item=>{
+   const tr=document.createElement("tr");
+   cell(tr,item.symbol+" / "+item.exchange);
+   cell(tr,item.opportunity_score+"/100");
+   cell(tr,(item.signals||[]).join(" · ")||"Yeterli teyit yok");
+   cell(tr,fmt(item.entry_zone[0])+" – "+fmt(item.entry_zone[1]));
+   cell(tr,fmt(item.stop)+" ("+item.risk_pct+"%)");
+   cell(tr,fmt(item.targets[0])+" (+"+item.target_returns_pct[0]+"%)");
+   cell(tr,fmt(item.targets[1])+" (+"+item.target_returns_pct[1]+"%)");
+   cell(tr,fmt(item.targets[2])+" (+"+item.target_returns_pct[2]+"%)");
+   cell(tr,item.reliability+"/100");
+   cell(tr,item.fake_move_risk_label+" ("+item.fake_move_risk+"/100)");
+   body.appendChild(tr);
+  });
+ }
+ async function refresh(){
+  try{
+   const response=await fetch("/api/status",{cache:"no-store"});
+   if(!response.ok)throw new Error("HTTP "+response.status);
+   const data=await response.json();
+   render(data.opportunity_signals||[]);
+   const count=(data.opportunity_signals||[]).length;
+   status.textContent=count+" aday · "+(data.last_fast_scan?"Son analiz: "+data.last_fast_scan:"Analiz bekleniyor")+" · "+(data.opportunity_ai_status||"");
+   status.className=count?"good":"muted";
+  }catch(error){status.textContent="Fırsat motoru verisi alınamadı: "+error.message;status.className="bad";}
+ }
+ refresh();setInterval(refresh,5000);
+})();
+</script>
+<script>
 (function(){
   const status = document.getElementById("live-price-status");
   let socket = null, retryDelay = 2000, lastUpdate = 0;
