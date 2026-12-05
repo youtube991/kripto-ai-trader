@@ -153,14 +153,16 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_klines_cache.clear()
         trader.tr_api_last_call = 0.0
         trader.tr_api_backoff_until = 0.0
-        payload = [[1, "1", "2", "0.5", "1.5", "10"]]
+        current_open = (int(__import__("time").time() * 1000) // 900000) * 900000
+        payload = [[current_open - 900000, "1", "2", "0.5", "1.5", "10"]]
         response = Mock(status_code=200)
         response.json.return_value = payload
         with patch.object(trader.requests, "get", return_value=response) as mocked:
             first = trader.get_binance_tr_klines("BTC_TRY", "15m", 120)
             second = trader.get_binance_tr_klines("BTC_TRY", "15m", 120)
-        self.assertEqual(first, payload)
-        self.assertEqual(second, payload)
+        self.assertEqual(first[0][:6], payload[0])
+        self.assertTrue(first[0][6])
+        self.assertEqual(second, first)
         mocked.assert_called_once()
 
     def test_binance_tr_429_sets_shared_cooldown(self):
