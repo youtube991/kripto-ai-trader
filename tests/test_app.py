@@ -137,6 +137,21 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(trader.global_ws_prices["BFUSDUSDT"]["price"], 1.0001)
         self.assertEqual(trader.global_ws_last_event_at, "2023-11-14T22:13:20+00:00")
 
+    def test_global_websocket_snapshot_excludes_individually_stale_symbols(self):
+        trader.global_ws_prices.clear()
+        trader.update_global_websocket_prices([
+            {"e":"24hrMiniTicker","E":int(__import__("time").time()*1000),"s":"ETHUSDT","c":"3000"}
+        ])
+        trader.global_ws_prices["BTCUSDT"] = {
+            "price":65000.0, "updated_at":"2023-11-14T22:13:20+00:00",
+            "received_monotonic":__import__("time").monotonic()-20
+        }
+        prices = trader.get_all_spot_prices(max_age=1)
+        self.assertIn("ETHUSDT", prices)
+        self.assertNotIn("BTCUSDT", prices)
+        trader.global_ws_prices.clear()
+        trader.price_cache.update({"ticker_ts":0.0,"ticker_prices":{},"ticker_updated_at":None})
+
     def test_global_price_snapshot_prefers_fresh_websocket(self):
         trader.global_ws_prices.clear()
         trader.update_global_websocket_prices([
