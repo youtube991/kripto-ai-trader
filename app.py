@@ -50,6 +50,15 @@ tr_klines_cache_lock = threading.RLock()
 TR_API_MIN_SPACING = max(1.5, float(os.getenv("BINANCE_TR_MIN_REQUEST_SPACING_SECONDS", "2.0")))
 TR_KLINES_CACHE_SECONDS = max(60, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS", "300")))
 TR_WS_URL = os.getenv("BINANCE_TR_WS_URL", "wss://stream-cloud.binance.tr/ws/!miniTicker@arr")
+GLOBAL_WS_URL = os.getenv("BINANCE_GLOBAL_WS_URL", "wss://stream.binance.com:9443/ws/!miniTicker@arr")
+global_ws_prices = {}
+global_ws_prices_lock = threading.RLock()
+global_ws_thread_lock = threading.RLock()
+global_ws_thread_started = False
+global_ws_connected = False
+global_ws_last_message_at = None
+global_ws_last_event_at = None
+global_ws_total_messages = 0
 tr_ws_prices = {}
 tr_ws_prices_lock = threading.RLock()
 tr_ws_thread_lock = threading.RLock()
@@ -395,6 +404,89 @@ def score_market(symbol, k15, k5=None, source=None):
         )
     return signal
 
+
+
+def update_global_websocket_prices(message):
+    """Cache actual Binance Global mini-ticker messages for server-side position marks."""
+    global global_ws_last_message_at, global_ws_last_event_at, global_ws_total_messages
+    try:
+        payload = json.loads(message) if isinstance(message, str) else message
+        if isinstance(payload, dict) and isinstance(payload.get("data"), (dict, list)):
+            payload = payload["data"]
+        rows = payload if isinstance(payload, list) else [payload]
+        received_at = time.monotonic()
+        updated = 0
+        latest_event_at = None
+        with global_ws_prices_lock:
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                symbol = str(row.get("s") or "").upper()
+                price = float(row.get("c") or 0)
+                if not symbol or price <= 0:
+                    continue
+                event_ms = int(row.get("E") or time.time() * 1000)
+                event_at = datetime.fromtimestamp(event_ms / 1000, tz=timezone.utc).isoformat()
+                global_ws_prices[symbol] = {
+                    "price": price, "updated_at": event_at, "received_monotonic": received_at
+                }
+                latest_event_at = event_at
+                updated += 1
+            if updated:
+                global_ws_last_message_at = now()
+                global_ws_last_event_at = latest_event_at
+                global_ws_total_messages += 1
+                if global_ws_total_messages == 1 or global_ws_total_messages % 300 == 0:
+                    log.info("Binance Global WebSocket veri alıyor: %s geçerli parite güncellendi; toplam mesaj=%s.",
+                             updated, global_ws_total_messages)
+        return updated
+    except Exception as exc:
+        log.warning("Binance Global WebSocket mesajı çözümlenemedi: %s", exc)
+        return 0
+
+
+def global_websocket_worker():
+    """Reconnect to Binance Global's public mini-ticker stream."""
+    if websocket is None:
+        log.error("Binance Global WebSocket başlatılamadı: websocket-client paketi kurulu değil.")
+        return
+    delay = 5
+    while True:
+        try:
+            def on_open(ws):
+                nonlocal delay
+                global global_ws_connected
+                delay = 5
+                global_ws_connected = True
+                log.info("Binance Global canlı fiyat WebSocket bağlantısı kuruldu.")
+
+            def on_message(ws, message):
+                update_global_websocket_prices(message)
+
+            def on_error(ws, error):
+                log.warning("Binance Global WebSocket bağlantı hatası: %s", str(error)[:180])
+
+            def on_close(ws, status_code, message):
+                global global_ws_connected
+                global_ws_connected = False
+                log.warning("Binance Global WebSocket bağlantısı kapandı: %s %s", status_code, str(message or "")[:100])
+
+            client = websocket.WebSocketApp(GLOBAL_WS_URL, on_open=on_open, on_message=on_message,
+                                            on_error=on_error, on_close=on_close)
+            client.run_forever(ping_interval=0, ping_timeout=None)
+        except Exception as exc:
+            log.warning("Binance Global WebSocket yeniden bağlanacak: %s", str(exc)[:180])
+        time.sleep(delay)
+        delay = min(60, delay * 2)
+
+
+def start_global_websocket():
+    global global_ws_thread_started
+    with global_ws_thread_lock:
+        if global_ws_thread_started:
+            return
+        global_ws_thread_started = True
+    threading.Thread(target=global_websocket_worker, daemon=True, name="binance-global-websocket").start()
 
 
 def update_tr_websocket_prices(message):
@@ -749,8 +841,19 @@ def exchange():
                          "options":{"defaultType":"spot"}})
 
 def get_all_spot_prices(max_age=30):
-    """Return a shared all-symbol price snapshot; never fan out one request per coin."""
+    """Prefer fresh Global WebSocket marks, then shared REST/OKX snapshots."""
     now_mono = time.monotonic()
+    with global_ws_prices_lock:
+        ws_age = now_mono - max((item.get("received_monotonic", 0) for item in global_ws_prices.values()), default=0)
+        ws_snapshot = {symbol: item["price"] for symbol, item in global_ws_prices.items()}
+        ws_updated_at = global_ws_last_event_at
+    if ws_snapshot and ws_age <= 15:
+        with lock:
+            price_cache["ticker_prices"] = ws_snapshot
+            price_cache["ticker_ts"] = now_mono
+            price_cache["ticker_updated_at"] = ws_updated_at or now()
+            price_cache["ticker_source"] = "Binance Global WebSocket"
+        return ws_snapshot
     with lock:
         prices = price_cache.get("ticker_prices", {})
         cached_at = price_cache.get("ticker_ts", 0)
@@ -1083,6 +1186,7 @@ def ensure_worker():
         if state["thread_started"]:
             return
         state["thread_started"] = True
+    start_global_websocket()
     start_tr_websocket()
     threading.Thread(target=worker, daemon=True, name="market-worker").start()
 
@@ -1159,6 +1263,15 @@ def api_prices():
 
 @app.get("/api/status")
 def api_status():
+    with global_ws_prices_lock:
+        global_cached_symbols = list(global_ws_prices.keys())
+        global_message_at = global_ws_last_message_at
+        global_event_at = global_ws_last_event_at
+        global_message_count = global_ws_total_messages
+    try:
+        global_message_age = max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(global_message_at.replace("Z","+00:00"))).total_seconds()) if global_message_at else None
+    except Exception:
+        global_message_age = None
     with tr_ws_prices_lock:
         tr_cached_symbols = list(tr_ws_prices.keys())
         tr_message_at = tr_ws_last_message_at
@@ -1182,6 +1295,13 @@ def api_status():
                         "tr_scan_error":state["tr_scan_error"],
                         "trade_exchange":setting("trade_exchange", "global"),
                         "tr_api_cooldown_active": time.monotonic() < tr_api_backoff_until,
+                        "global_websocket_connected": global_ws_connected,
+                        "global_websocket_last_message_at": global_message_at,
+                        "global_websocket_last_event_at": global_event_at,
+                        "global_websocket_message_age_seconds": round(global_message_age, 1) if global_message_age is not None else None,
+                        "global_websocket_stream_healthy": bool(global_ws_connected and global_message_age is not None and global_message_age <= 30),
+                        "global_websocket_total_messages": global_message_count,
+                        "global_websocket_symbols_cached": len(global_cached_symbols),
                         "tr_websocket_connected": tr_ws_connected,
                         "tr_websocket_last_message_at": tr_message_at,
                         "tr_websocket_last_event_at": tr_event_at,
