@@ -130,7 +130,7 @@ class AppSmokeTests(unittest.TestCase):
         with patch.object(trader.requests, "get", side_effect=AssertionError("REST must not be called")):
             result = trader.get_binance_tr_klines("BTCTRY","15m",120)
         self.assertEqual(len(result), 61)
-        self.assertEqual(result[-1][0], 60*900000)
+        self.assertEqual(result[-1][0], current_open)
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = set()
 
