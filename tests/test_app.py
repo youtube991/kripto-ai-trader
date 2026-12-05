@@ -76,6 +76,7 @@ class AppSmokeTests(unittest.TestCase):
     def test_binance_tr_ws_candle_warmup_does_not_hit_blocked_rest_api(self):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
+        trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
         trader.tr_klines_cache.clear()
         for i in range(20):
             trader.tr_ws_klines[("BTCTRY","15m")] = [
@@ -91,6 +92,7 @@ class AppSmokeTests(unittest.TestCase):
     def test_binance_tr_ws_candles_replace_current_bar_and_serve_after_warmup(self):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
+        trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
         history = []
         for i in range(60):
             history.append({"row":[i*900000,"100","101","99","100","10"],"closed":True})
