@@ -755,7 +755,7 @@ class AppSmokeTests(unittest.TestCase):
         volume_only={"price":1.001,"last_event_ms":now_ms,
           "price_points":[[now_ms-300000,1.0],[now_ms-10000,1.001]],
           "volume_buckets":[[minute-5,1000],[minute-4,1000],[minute-3,1000],
-                            [minute-2,1000],[minute-1,1000],[minute,4000]]}
+                            [minute-2,1000],[minute-1,1000],[minute,6000]]}
         momentum_only={"price":1.02,"last_event_ms":now_ms,
           "price_points":[[now_ms-300000,1.0],[now_ms-180000,1.005],
                           [now_ms-60000,1.01],[now_ms-10000,1.02]],
