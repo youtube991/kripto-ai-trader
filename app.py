@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from flask import Flask, jsonify, request, render_template, redirect, url_for, session, flash, Response
 import requests
+import ai_engine
 
 try:
     import ccxt
@@ -93,6 +94,8 @@ public_api_backoff_until = 0.0
 ticker_24h_cache = {"ts": 0.0, "data": []}
 ticker_24h_cache_lock = threading.RLock()
 position_candle_check = {}
+ai_training_lock = threading.RLock()
+ai_training_state = {"running": False, "started_at": None, "finished_at": None, "result": None, "error": None}
 
 class PostgresCompat:
     def __init__(self):
@@ -303,11 +306,26 @@ def score_market(symbol, k15, k5=None):
     if x["rsi"] > 75: score -= 25; reasons.append("Aşırı alım riski")
     if x["change_pct"] < -4: score -= 40; reasons.append("Ani düşüş filtresi")
     crash = x["change_pct"] <= -2.5
-    return {"symbol":symbol, "price":x["price"], "score":max(0,min(100,score)),
-            "decision_engine":"technical_rules", "decision_explanation":"EMA, MACD, RSI, hacim ve volatilite filtreleri",
-            "rsi":round(x["rsi"],1), "volume_ratio":round(x["volume_ratio"],2),
-            "trend":"Yükseliş" if x["ema9"]>x["ema21"] else "Yatay / Zayıf",
-            "reasons":reasons, "crash":crash, "indicators":x}
+    signal = {"symbol":symbol, "price":x["price"], "score":max(0,min(100,score)),
+              "decision_engine":"technical_rules", "decision_explanation":"EMA, MACD, RSI, hacim ve volatilite filtreleri",
+              "rsi":round(x["rsi"],1), "volume_ratio":round(x["volume_ratio"],2),
+              "trend":"Yükseliş" if x["ema9"]>x["ema21"] else "Yatay / Zayıf",
+              "reasons":reasons, "crash":crash, "indicators":x}
+    prediction = ai_engine.predict_market(k15)
+    if prediction:
+        signal["ai_prediction"] = prediction
+        signal["ai_decision"] = prediction["decision"]
+        signal["decision_engine"] = "lightgbm+technical_rules"
+        signal["decision_explanation"] = (
+            "LightGBM 1 saatlik olasılıkları teknik analizle birlikte değerlendiriyor; "
+            "Llama açıklaması ayrıca etkinleştirilebilir."
+        )
+        up_probability = prediction["probabilities"]["UP"]
+        signal["score"] = round(max(0, min(100, 0.55*signal["score"] + 0.45*up_probability*100)))
+        signal["reasons"].append(
+            "AI yukarı olasılığı: %s" % round(up_probability*100, 1)
+        )
+    return signal
 
 def get_binance_tr_symbols():
     """Discover active Binance TR MAIN spot markets; do not assume every Global pair exists on TR."""
@@ -649,6 +667,10 @@ def open_paper_trade(signal, exchange_name="global"):
         return False
     if signal.get("price_stale") or signal.get("crash") or signal.get("score", 0) < 70:
         return False
+    # Once a trained model is available, the paper engine requires an explicit AI BUY.
+    # Before training, the existing technical-rules paper behavior remains unchanged.
+    if signal.get("ai_prediction") and signal.get("ai_prediction").get("decision") != "BUY":
+        return False
     balance = current_balance(exchange_name, quote_asset)
     daily_pnl = portfolio_daily_pnl(exchange_name, quote_asset)
     if daily_pnl is None or daily_pnl <= -balance*MAX_DAILY_LOSS:
@@ -756,6 +778,55 @@ def manage_positions():
         except Exception:
             log.exception("Pozisyon yönetimi hatası: %s",trade["symbol"])
 
+def ai_training_worker():
+    try:
+        candle_sets = []
+        tickers = get_24h_tickers()
+        eligible = [t for t in tickers if str(t.get("symbol","")).endswith("USDT")
+                    and float(t.get("quoteVolume",0) or 0) > 2_000_000]
+        eligible.sort(key=lambda item: float(item.get("quoteVolume",0) or 0), reverse=True)
+        for ticker in eligible[:8]:
+            symbol = ticker["symbol"]
+            try:
+                candles = get_klines(symbol, "15m", 1000)[:-1]
+                if len(candles) >= 100:
+                    candle_sets.append((symbol, candles))
+            except Exception as exc:
+                log.warning("AI Global eğitim verisi atlandı %s: %s", symbol, exc)
+        try:
+            for market in get_binance_tr_symbols()[:6]:
+                symbol = str(market.get("symbol") or "").replace("_", "")
+                try:
+                    candles = get_binance_tr_klines(symbol, "15m", 1000)[:-1]
+                    if len(candles) >= 100:
+                        candle_sets.append(("TR:" + symbol, candles))
+                except Exception as exc:
+                    log.warning("AI TR eğitim verisi atlandı %s: %s", symbol, exc)
+        except Exception as exc:
+            log.warning("AI TR eğitim verisi alınamadı: %s", exc)
+        samples = ai_engine.build_training_rows(candle_sets, horizon=4, step=3)
+        result = ai_engine.train_model(samples)
+        with ai_training_lock:
+            ai_training_state.update({"result": result, "error": None, "finished_at": now()})
+    except Exception as exc:
+        log.exception("AI model eğitimi başarısız")
+        with ai_training_lock:
+            ai_training_state.update({"error": str(exc)[:400], "finished_at": now()})
+    finally:
+        with ai_training_lock:
+            ai_training_state["running"] = False
+
+
+def start_ai_training():
+    with ai_training_lock:
+        if ai_training_state["running"]:
+            return False
+        ai_training_state.update({"running": True, "started_at": now(), "finished_at": None,
+                                  "result": None, "error": None})
+    threading.Thread(target=ai_training_worker, daemon=True, name="ai-model-training").start()
+    return True
+
+
 def worker():
     # Separate clocks keep the slower trend scan independent from the fast radar.
     next_main_scan = 0
@@ -818,11 +889,14 @@ def index():
                             COALESCE(SUM(pnl),0) pnl FROM trades
                             WHERE status='CLOSED' AND exchange=? AND quote_asset=?""",
                           (selected_exchange, selected_quote)).fetchone()
+    with ai_training_lock:
+        training_snapshot = dict(ai_training_state)
     return render_template("index.html", state=state, trades=trades, stats=stats,
                            balance=current_balance(selected_exchange, selected_quote), positions=open_positions(),
                            portfolio_exchange=selected_exchange, portfolio_quote=selected_quote,
                            trade_exchange=setting("trade_exchange", "global"),
                            bot_enabled=setting("bot_enabled","0")=="1",
+                           ai_status=ai_engine.model_status(), ai_training=training_snapshot,
                            live_allowed=ALLOW_LIVE and bool(API_KEY and API_SECRET))
 
 @app.post("/control")
@@ -881,6 +955,38 @@ def api_status():
                         "tr_scan_error":state["tr_scan_error"],
                         "trade_exchange":setting("trade_exchange", "global"),
                         "tr_api_cooldown_active": time.monotonic() < tr_api_backoff_until})
+
+@app.get("/api/ai/status")
+def api_ai_status():
+    with ai_training_lock:
+        training_snapshot = dict(ai_training_state)
+    return jsonify({"model": ai_engine.model_status(), "training": training_snapshot})
+
+
+@app.post("/ai/train")
+def start_ai_training_route():
+    if start_ai_training():
+        flash("Yapay zekâ modeli için Global ve TR geçmiş mum verileri toplanıyor. Eğitim arka planda sürüyor.")
+    else:
+        flash("AI model eğitimi zaten devam ediyor.")
+    return redirect(url_for("index"))
+
+
+@app.post("/ai/explain")
+def ai_explain_route():
+    symbol = str(request.form.get("symbol") or "").upper().strip()
+    candidates = list(state.get("signals") or []) + list(state.get("tr_signals") or [])
+    selected = next((item for item in candidates if item.get("symbol") == symbol), None)
+    if not selected:
+        flash("Açıklama için tarama listesindeki bir sembolü gir.")
+    else:
+        result = ai_engine.ollama_explain(selected)
+        if result.get("available"):
+            flash("Llama açıklaması (" + result.get("model", "Ollama") + "): " + result.get("explanation", ""))
+        else:
+            flash("Llama bağlantısı hazır değil: " + result.get("reason", "Ollama erişilemiyor"))
+    return redirect(url_for("index"))
+
 
 @app.get("/api/positions")
 def api_positions():
