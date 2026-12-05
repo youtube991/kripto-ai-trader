@@ -161,7 +161,7 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines[("BTCTRY","15m")] = history
         try:
             with patch.object(trader, "get_tr_collector_klines",
-                              side_effect=AssertionError("collector must not be needed")), \\
+                              side_effect=AssertionError("collector must not be needed")), \
                  patch.object(trader.requests, "get",
                               side_effect=AssertionError("rate-limited REST must not be called")):
                 result = trader.get_binance_tr_klines("BTCTRY","15m",120)
