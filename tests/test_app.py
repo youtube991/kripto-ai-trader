@@ -600,5 +600,33 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_backfill_attempted.clear()
         trader.tr_api_backoff_until = 0
 
+    def test_global_collector_is_used_after_binance_418(self):
+        original_data = trader.ticker_24h_cache["data"]
+        original_ts = trader.ticker_24h_cache["ts"]
+        try:
+            trader.ticker_24h_cache["data"] = []
+            trader.ticker_24h_cache["ts"] = 0
+            expected = [{"symbol":"BTCUSDT","lastPrice":"65000","quoteVolume":"1000000",
+                         "source":"OKX independent gateway"}]
+            with patch.object(trader, "public_get", side_effect=RuntimeError("HTTP 418")):
+                with patch.object(trader, "get_global_collector_tickers", return_value=expected):
+                    self.assertEqual(trader.get_24h_tickers(), expected)
+        finally:
+            trader.ticker_24h_cache["data"] = original_data
+            trader.ticker_24h_cache["ts"] = original_ts
+
+    def test_global_candle_collector_is_used_before_local_okx(self):
+        now = int(__import__("time").time() * 1000)
+        current_open = (now // 900000) * 900000
+        expected = [[current_open-(61-i)*900000, "100", "101", "99", "100", "10",
+                     current_open-(60-i)*900000-1] for i in range(60)]
+        with patch.object(trader, "public_get", side_effect=RuntimeError("HTTP 418")):
+            with patch.object(trader, "get_global_collector_klines", return_value=expected):
+                with patch.object(trader, "okx_public_get", side_effect=AssertionError("local OKX must not run")):
+                    result = trader.get_klines("BTCUSDT", "15m", 60)
+        self.assertEqual(len(result), 60)
+        self.assertEqual(trader.market_data_sources["BTCUSDT"], "OKX (independent gateway)")
+
 if __name__ == "__main__":
     unittest.main()
+

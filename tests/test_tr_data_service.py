@@ -84,5 +84,28 @@ class IsolatedTrDataServiceTests(unittest.TestCase):
         self.assertEqual(payload["source"], "Binance TR native market data")
 
 
+    def test_upstream_5xx_error_body_is_recorded(self):
+        response = Mock(status_code=502, text="upstream maintenance")
+        response.raise_for_status.side_effect = __import__("requests").HTTPError("502")
+        with patch.object(service.requests, "get", return_value=response):
+            with self.assertRaisesRegex(RuntimeError, "upstream HTTP 502"):
+                service.fetch_klines("BTCTRY", "15m", 65)
+        self.assertIn("upstream maintenance", service._last_result["error"])
+        self.assertEqual(service._last_result["upstream_status"], 502)
+
+    def test_endpoint_returns_upstream_status_and_diagnostics(self):
+        response = Mock(status_code=418)
+        response.headers = {"Retry-After": "90"}
+        with patch.object(service.requests, "get", return_value=response):
+            result = service.app.test_client().get(
+                "/v1/klines?symbol=BTCTRY&interval=15m&limit=65",
+                headers={"Authorization": "Bearer ci-tr-data-token"},
+            )
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(result.get_json()["upstream_status"], 418)
+        self.assertIn("418", result.get_json()["error"])
+        self.assertGreaterEqual(int(result.headers["Retry-After"]), 89)
+
+
 if __name__ == "__main__":
     unittest.main()

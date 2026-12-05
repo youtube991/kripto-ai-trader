@@ -369,7 +369,7 @@ def okx_symbol_to_binance(inst_id):
 
 
 def get_24h_tickers():
-    """Share one 24h snapshot; fall back to OKX when Binance blocks the hosting IP."""
+    """Prefer Binance Global; use isolated OKX gateway before local OKX as a fallback."""
     current = time.monotonic()
     with ticker_24h_cache_lock:
         if ticker_24h_cache["data"] and current - ticker_24h_cache["ts"] < 120:
@@ -378,33 +378,37 @@ def get_24h_tickers():
         data = public_get("/api/v3/ticker/24hr")
     except Exception as binance_error:
         try:
-            okx_rows = okx_public_get("/market/tickers", {"instType": "SPOT"})
-            data = []
-            now_ms = int(time.time() * 1000)
-            for row in okx_rows:
-                symbol = okx_symbol_to_binance(row.get("instId"))
-                if not symbol or not symbol.endswith("USDT") or row.get("instType", "SPOT") != "SPOT":
-                    continue
-                try:
-                    price = float(row.get("last") or 0)
-                    quote_volume = float(row.get("volCcy24h") or 0)
-                    event_ms = int(row.get("ts") or now_ms)
-                except (TypeError, ValueError):
-                    continue
-                if price <= 0 or quote_volume <= 0 or abs(now_ms - event_ms) > 120_000:
-                    continue
-                data.append({"symbol": symbol, "lastPrice": str(price),
-                             "quoteVolume": str(quote_volume), "source": "OKX"})
-            if not data:
-                raise RuntimeError("OKX üzerinde taranabilir USDT spot paritesi bulunamadı")
-            log.warning("Binance ticker erişilemedi; piyasa taraması OKX verisine geçti: %s", binance_error)
-        except Exception as fallback_error:
-            with ticker_24h_cache_lock:
-                cached_age = time.monotonic() - ticker_24h_cache["ts"]
-                if ticker_24h_cache["data"] and cached_age <= 120:
-                    log.warning("İki veri kaynağı da erişilemedi; yalnızca %s saniyelik ticker önbelleği kullanılıyor.", int(cached_age))
-                    return ticker_24h_cache["data"]
-            raise RuntimeError("Binance ve OKX piyasa verisi alınamadı: " + str(fallback_error)[:180]) from binance_error
+            data = get_global_collector_tickers()
+            log.warning("Binance ticker erişilemedi; bağımsız Global veri servisi kullanıldı: %s", binance_error)
+        except Exception as collector_error:
+            try:
+                okx_rows = okx_public_get("/market/tickers", {"instType": "SPOT"})
+                data = []
+                now_ms = int(time.time() * 1000)
+                for row in okx_rows:
+                    symbol = okx_symbol_to_binance(row.get("instId"))
+                    if not symbol or not symbol.endswith("USDT") or row.get("instType", "SPOT") != "SPOT":
+                        continue
+                    try:
+                        price = float(row.get("last") or 0)
+                        quote_volume = float(row.get("volCcy24h") or 0)
+                        event_ms = int(row.get("ts") or now_ms)
+                    except (TypeError, ValueError):
+                        continue
+                    if price <= 0 or quote_volume <= 0 or abs(now_ms - event_ms) > 180_000:
+                        continue
+                    data.append({"symbol": symbol, "lastPrice": str(price),
+                                 "quoteVolume": str(quote_volume), "source": "OKX direct"})
+                if not data:
+                    raise RuntimeError("OKX üzerinde taranabilir USDT spot paritesi bulunamadı")
+                log.warning("Bağımsız Global servis kullanılamadı; yerel OKX yedeği kullanıldı: %s", collector_error)
+            except Exception as fallback_error:
+                with ticker_24h_cache_lock:
+                    cached_age = time.monotonic() - ticker_24h_cache["ts"]
+                    if ticker_24h_cache["data"] and cached_age <= 120:
+                        log.warning("Tüm ticker kaynakları erişilemedi; yalnızca %s saniyelik ticker önbelleği kullanılıyor.", int(cached_age))
+                        return ticker_24h_cache["data"]
+                raise RuntimeError("Binance, bağımsız Global servis ve OKX ticker verisi alınamadı: " + str(fallback_error)[:180]) from binance_error
     with ticker_24h_cache_lock:
         ticker_24h_cache["data"] = data
         ticker_24h_cache["ts"] = time.monotonic()
@@ -446,7 +450,7 @@ def public_get(path, params=None):
     return response.json()
 
 def get_klines(symbol, interval="15m", limit=120):
-    """Prefer Binance candles, transparently fall back to equivalent OKX USDT spot candles."""
+    """Prefer Binance Global, then isolated OKX gateway, then paced local OKX."""
     try:
         raw_candles = public_get("/api/v3/klines", {"symbol": symbol, "interval": interval, "limit": limit})
         candles = normalize_market_klines(raw_candles, "Binance Global", interval)
@@ -456,15 +460,22 @@ def get_klines(symbol, interval="15m", limit=120):
         raw = str(symbol).upper()
         if not raw.endswith("USDT"):
             raise
-        inst_id = raw[:-4] + "-USDT"
         try:
-            rows = okx_public_get("/market/candles", {"instId": inst_id, "bar": interval, "limit": str(limit)})
-            # OKX returns newest-first; normalize to Binance's oldest-first six-field layout.
-            normalized = normalize_market_klines(rows, "OKX", interval)
-            market_data_sources[symbol] = "OKX"
-            return normalized
-        except Exception as fallback_error:
-            raise RuntimeError("Binance ve OKX mum verisi alınamadı: " + str(fallback_error)[:160]) from binance_error
+            candles = get_global_collector_klines(raw, interval, limit)
+            market_data_sources[symbol] = "OKX (independent gateway)"
+            return candles
+        except Exception as collector_error:
+            inst_id = raw[:-4] + "-USDT"
+            try:
+                rows = okx_public_get("/market/candles", {"instId": inst_id, "bar": interval, "limit": str(limit)})
+                normalized = normalize_market_klines(rows, "OKX", interval)
+                market_data_sources[symbol] = "OKX direct"
+                return normalized
+            except Exception as fallback_error:
+                raise RuntimeError(
+                    "Binance Global, bağımsız Global servis ve OKX mum verisi alınamadı: "
+                    + str(fallback_error)[:130] + " | collector: " + str(collector_error)[:100]
+                ) from binance_error
 
 def indicators(klines):
     closes = [float(k[4]) for k in klines]
@@ -1025,6 +1036,60 @@ def start_tr_kline_websocket():
 
 TR_DATA_SERVICE_URL = os.getenv("TR_DATA_SERVICE_URL", "").rstrip("/")
 TR_DATA_SERVICE_TOKEN = os.getenv("TR_DATA_SERVICE_TOKEN", "")
+GLOBAL_DATA_SERVICE_URL = os.getenv("GLOBAL_DATA_SERVICE_URL", "").rstrip("/")
+GLOBAL_DATA_SERVICE_TOKEN = os.getenv("GLOBAL_DATA_SERVICE_TOKEN", "")
+
+
+def _market_gateway_get(url, params, token, timeout=18):
+    if not url or not token:
+        raise RuntimeError("Bağımsız piyasa veri servisi yapılandırılmamış.")
+    response = requests.get(url, params=params,
+                            headers={"Authorization": "Bearer " + token}, timeout=timeout)
+    if response.status_code != 200:
+        try:
+            detail = response.json()
+        except Exception:
+            detail = (getattr(response, "text", "") or "")[:160]
+        raise RuntimeError(f"Veri servisi HTTP {response.status_code}: {str(detail)[:180]}")
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        raise RuntimeError("Bağımsız piyasa veri servisi geçersiz yanıt döndürdü.")
+    return payload
+
+
+def get_global_collector_tickers():
+    payload = _market_gateway_get(GLOBAL_DATA_SERVICE_URL + "/v1/tickers", {}, GLOBAL_DATA_SERVICE_TOKEN)
+    rows = payload.get("tickers")
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError("Bağımsız Global servis geçerli ticker listesi döndürmedi.")
+    valid = []
+    for row in rows:
+        try:
+            symbol = str(row.get("symbol") or "").upper()
+            price = float(row.get("lastPrice") or 0)
+            volume = float(row.get("quoteVolume") or 0)
+            if symbol.endswith("USDT") and price > 0 and volume > 0:
+                valid.append({"symbol": symbol, "lastPrice": str(price),
+                              "quoteVolume": str(volume), "source": "OKX independent gateway"})
+        except (TypeError, ValueError):
+            continue
+    if not valid:
+        raise RuntimeError("Bağımsız Global ticker listesinde geçerli USDT spot paritesi yok.")
+    return valid
+
+
+def get_global_collector_klines(symbol, interval="15m", limit=120):
+    payload = _market_gateway_get(
+        GLOBAL_DATA_SERVICE_URL + "/v1/klines",
+        {"symbol": str(symbol).upper(), "interval": interval, "limit": min(120, max(60, int(limit)))},
+        GLOBAL_DATA_SERVICE_TOKEN,
+    )
+    candles = normalize_market_klines(payload.get("candles") or [], "Global OKX Collector", interval)
+    if interval == "15m" and len(completed_market_klines(candles)) < 60:
+        raise RuntimeError("Bağımsız Global servis 60 kapanmış mum eşiğini sağlayamadı.")
+    log.info("Global mumları bağımsız OKX servisinden alındı: %s · %s mum.",
+             symbol, len(completed_market_klines(candles)))
+    return candles
 
 
 def get_tr_collector_klines(symbol, interval="15m", limit=120):
@@ -1038,7 +1103,12 @@ def get_tr_collector_klines(symbol, interval="15m", limit=120):
         headers={"Authorization": "Bearer " + TR_DATA_SERVICE_TOKEN},
         timeout=18,
     )
-    response.raise_for_status()
+    if response.status_code != 200:
+        try:
+            detail = response.json()
+        except Exception:
+            detail = (getattr(response, "text", "") or "")[:160]
+        raise RuntimeError(f"Bağımsız TR veri servisi HTTP {response.status_code}: {str(detail)[:180]}")
     payload = response.json()
     if not isinstance(payload, dict) or payload.get("ok") is not True:
         raise RuntimeError("Bağımsız TR veri servisi geçerli yanıt vermedi.")
