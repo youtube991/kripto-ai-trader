@@ -3,3 +3,4 @@ requests==2.32.4
 ccxt==4.4.98
 gunicorn==23.0.0
 psycopg[binary]==3.2.9
+lightgbm==4.6.0
