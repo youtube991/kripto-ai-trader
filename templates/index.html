@@ -212,13 +212,15 @@
         const counts=Object.values(data.tr_kline_websocket_closed_candles||{});
         const minimum=counts.length?Math.min(...counts):0;
         const subscribed=(data.tr_kline_websocket_symbols||[]).length;
-        if(data.tr_kline_websocket_connected && subscribed){
+        if(data.tr_kline_websocket_connected && subscribed && data.tr_kline_websocket_message_age_seconds!=null && data.tr_kline_websocket_message_age_seconds<=60){
           klineFeed.textContent=minimum>=60
             ?"● Binance TR WebSocket üzerinden 15 dk mum geçmişi hazır · "+minimum+" kapanmış mum"
             :"Mum geçmişi oluşturuluyor · "+minimum+"/60 kapanmış 15 dk mum · yeterli veri oluşana kadar TR sinyali bekletilir";
           klineFeed.className=minimum>=60?"good":"bad";
         }else{
-          klineFeed.textContent="Binance TR mum akışı bağlantısı bekleniyor";
+          klineFeed.textContent=data.tr_kline_websocket_connected
+            ?"Mum akışı güncel değil; güvenlik için sinyal üretimi bekletiliyor"
+            :"Binance TR mum akışı bağlantısı bekleniyor";
           klineFeed.className="bad";
         }
       }
