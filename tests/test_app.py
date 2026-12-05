@@ -564,5 +564,13 @@ class AppSmokeTests(unittest.TestCase):
         self.assertNotIn("BTCUSDT", trader.global_ws_prices)
         self.assertNotIn("BTCTRY", trader.tr_ws_prices)
 
+
+    def test_tr_history_database_failure_does_not_abort_restore_worker(self):
+        trader.tr_ws_klines.clear()
+        with patch.object(trader, "db", side_effect=RuntimeError("database unavailable")):
+            restored = trader.load_tr_candle_history(["BTCTRY"])
+        self.assertEqual(restored, 0)
+        self.assertNotIn(("BTCTRY", "15m"), trader.tr_ws_klines)
+
 if __name__ == "__main__":
     unittest.main()
