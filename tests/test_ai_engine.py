@@ -1,0 +1,49 @@
+import math
+import unittest
+from unittest.mock import patch
+
+import ai_engine
+
+
+def make_candles(count=180):
+    candles = []
+    price = 100.0
+    for i in range(count):
+        # Smooth mixed movement gives valid positive OHLCV data for feature tests.
+        price *= 1.0 + (0.0015 * math.sin(i / 4.0)) + (0.0002 * math.cos(i / 9.0))
+        open_price = price * (1.0 - 0.0004 * math.sin(i / 3.0))
+        high = max(open_price, price) * 1.002
+        low = min(open_price, price) * 0.998
+        volume = 1000.0 + (i % 13) * 25.0
+        candles.append([i * 900000, open_price, high, low, price, volume])
+    return candles
+
+
+class AIEngineTests(unittest.TestCase):
+    def test_feature_vector_has_stable_numeric_schema(self):
+        features = ai_engine.feature_vector(make_candles())
+        self.assertEqual(len(features), len(ai_engine.FEATURE_NAMES))
+        self.assertTrue(all(math.isfinite(value) for value in features))
+
+    def test_feature_vector_rejects_insufficient_history(self):
+        with self.assertRaises(ValueError):
+            ai_engine.feature_vector(make_candles(40))
+
+    def test_training_rows_are_chronologically_sorted(self):
+        candles = make_candles(240)
+        samples = ai_engine.build_training_rows([("TESTUSDT", candles)], horizon=4, step=2)
+        self.assertGreater(len(samples), 50)
+        timestamps = [row[0] for row in samples]
+        self.assertEqual(timestamps, sorted(timestamps))
+        self.assertTrue(all(row[2] in (0, 1, 2) for row in samples))
+
+    def test_model_status_is_not_ready_without_model_file(self):
+        with patch.object(ai_engine, "MODEL_PATH", "/tmp/kripto-ai-test-model-does-not-exist.txt"):
+            with patch.object(ai_engine, "_MODEL", None):
+                status = ai_engine.model_status()
+        self.assertFalse(status["ready"])
+        self.assertEqual(status["model"], "LightGBM")
+
+
+if __name__ == "__main__":
+    unittest.main()
