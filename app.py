@@ -1528,7 +1528,7 @@ def get_binance_tr_symbol_price(symbol, max_age=5):
     with tr_symbol_price_cache_lock:
         cached = tr_symbol_price_cache.get(key)
         if cached and current - cached["ts"] <= max_age:
-            return cached["price"], cached["updated_at"], "Binance TR REST (sembol bazlı önbellek)"
+            return cached["price"], cached["updated_at"], "Binance TR REST (son işlem önbelleği)"
     with tr_api_lock:
         wait = tr_api_backoff_until - time.monotonic()
         if wait > 0:
@@ -1537,8 +1537,10 @@ def get_binance_tr_symbol_price(symbol, max_age=5):
         if spacing > 0:
             time.sleep(spacing)
         tr_api_last_call = time.monotonic()
-    ticker_url = BINANCE_TR_KLINES_URL.rsplit("/", 1)[0] + "/ticker/price"
-    response = requests.get(ticker_url, params={"symbol": key}, timeout=12)
+    # Binance TR documents recent trades on api.binance.me; unlike an assumed
+    # ticker route, this endpoint is confirmed and carries an exchange event time.
+    trades_url = BINANCE_TR_KLINES_URL.replace("/api/v1/klines", "/api/v3/trades")
+    response = requests.get(trades_url, params={"symbol": key, "limit": 1}, timeout=12)
     if response.status_code in (418, 429):
         delay = retry_after_seconds(response, 900 if response.status_code == 418 else 60)
         with tr_api_lock:
@@ -1548,21 +1550,21 @@ def get_binance_tr_symbol_price(symbol, max_age=5):
         response.raise_for_status()
     response.raise_for_status()
     payload = response.json()
-    if isinstance(payload, dict) and isinstance(payload.get("data"), (dict, list)):
-        payload = payload["data"]
-    if isinstance(payload, list):
-        payload = next((row for row in payload if isinstance(row, dict)
-                        and str(row.get("symbol") or key).replace("_", "").upper() == key), None)
-    if not isinstance(payload, dict):
-        raise RuntimeError("Binance TR sembol ticker yanıtı beklenen biçimde değil.")
-    returned_symbol = str(payload.get("symbol") or key).replace("_", "").upper()
-    price = float(payload.get("price") or payload.get("lastPrice") or 0)
-    if returned_symbol != key or price <= 0:
-        raise RuntimeError("Binance TR sembol ticker fiyatı geçersiz.")
-    updated_at = now()
+    if isinstance(payload, dict):
+        if payload.get("code") not in (0, "0", None):
+            raise RuntimeError("Binance TR son işlem verisi geçerli değil.")
+        payload = payload.get("data") or []
+    if not isinstance(payload, list) or not payload or not isinstance(payload[0], dict):
+        raise RuntimeError("Binance TR son işlem listesi boş veya beklenmeyen biçimde.")
+    trade = payload[0]
+    price = float(trade.get("price") or 0)
+    event_ms = int(trade.get("time") or 0)
+    if price <= 0 or not is_fresh_market_event(event_ms, max_age_seconds=30):
+        raise RuntimeError("Binance TR son işlem fiyatı 30 saniyeden eski; güncel mark üretilmedi.")
+    updated_at = datetime.fromtimestamp(event_ms / 1000, tz=timezone.utc).isoformat()
     with tr_symbol_price_cache_lock:
         tr_symbol_price_cache[key] = {"price": price, "updated_at": updated_at, "ts": time.monotonic()}
-    return price, updated_at, "Binance TR REST (sembol bazlı)"
+    return price, updated_at, "Binance TR REST (son işlem)"
 
 def current_price_mark(symbol, exchange_name="global"):
     if exchange_name == "tr":
