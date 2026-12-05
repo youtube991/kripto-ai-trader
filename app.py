@@ -76,6 +76,7 @@ tr_ws_kline_connected = False
 tr_ws_kline_last_message_at = None
 tr_ws_kline_last_message_monotonic = 0.0
 tr_ws_kline_total_messages = 0
+tr_ws_kline_symbol_last_message_monotonic = {}
 tr_ws_kline_thread_started = False
 tr_ws_kline_thread_lock = threading.RLock()
 tr_backfill_attempted = set()
@@ -779,6 +780,7 @@ def update_tr_websocket_klines(message):
                 del history[:-121]
             tr_ws_kline_last_message_at = now()
             tr_ws_kline_last_message_monotonic = time.monotonic()
+            tr_ws_kline_symbol_last_message_monotonic[symbol] = tr_ws_kline_last_message_monotonic
             tr_ws_kline_total_messages += 1
         if item["closed"]:
             try:
@@ -896,7 +898,8 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
         with tr_ws_klines_lock:
             subscribed = market_symbol in tr_ws_kline_symbols
             history = list(tr_ws_klines.get((market_symbol, interval), []))
-            last_message_age = time.monotonic() - tr_ws_kline_last_message_monotonic if tr_ws_kline_last_message_monotonic else None
+            symbol_last_message = tr_ws_kline_symbol_last_message_monotonic.get(market_symbol)
+            last_message_age = time.monotonic() - symbol_last_message if symbol_last_message else None
         if subscribed:
             if last_message_age is None or last_message_age > 60:
                 raise RuntimeError("Binance TR WebSocket mum akışı güncel değil; eski mumlarla sinyal üretilmedi.")
@@ -1585,7 +1588,8 @@ def api_klines():
                 with tr_ws_klines_lock:
                     subscribed = symbol in tr_ws_kline_symbols
                     history = list(tr_ws_klines.get((symbol, interval), []))
-                    age = time.monotonic() - tr_ws_kline_last_message_monotonic if tr_ws_kline_last_message_monotonic else None
+                    symbol_last_message = tr_ws_kline_symbol_last_message_monotonic.get(symbol)
+                    age = time.monotonic() - symbol_last_message if symbol_last_message else None
                 if subscribed and age is not None and age <= 60:
                     candles = [item["row"] for item in history[-limit:]]
                     source = "Binance TR WebSocket"
@@ -1652,6 +1656,10 @@ def api_status():
             if tr_ws_kline_last_message_monotonic else None
         )
         tr_kline_total_messages_snapshot = tr_ws_kline_total_messages
+        tr_kline_symbol_ages = {
+            symbol: round(max(0, time.monotonic() - received), 1)
+            for symbol, received in tr_ws_kline_symbol_last_message_monotonic.items()
+        }
         tr_kline_connected_snapshot = tr_ws_kline_connected
     with tr_ws_prices_lock:
         tr_cached_symbols = list(tr_ws_prices.keys())
@@ -1689,6 +1697,7 @@ def api_status():
                         "tr_kline_websocket_message_age_seconds": tr_kline_message_age_snapshot,
                         "tr_kline_websocket_total_messages": tr_kline_total_messages_snapshot,
                         "tr_kline_websocket_symbols": tr_kline_symbols_snapshot,
+                        "tr_kline_websocket_symbol_message_age_seconds": tr_kline_symbol_ages,
                         "tr_kline_websocket_closed_candles": tr_kline_closed_counts,
                         "tr_websocket_last_message_at": tr_message_at,
                         "tr_websocket_last_event_at": tr_event_at,
