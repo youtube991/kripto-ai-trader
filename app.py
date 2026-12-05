@@ -330,7 +330,7 @@ def normalize_market_klines(rows, source, interval):
             open_time = int(raw[0])
             values = [float(raw[i]) for i in range(1, 6)]
             open_price, high, low, close, volume = values
-            if (open_time <= 0 or open_time > now_ms + interval_ms
+            if (open_time <= 0 or open_time > now_ms + 5_000
                     or min(open_price, high, low, close) <= 0 or volume < 0
                     or high < max(open_price, close) or low > min(open_price, close)
                     or high < low):
@@ -902,6 +902,7 @@ def update_tr_websocket_klines(message):
                 or prices[1] < max(prices[0], prices[3])
                 or prices[2] > min(prices[0], prices[3])
                 or prices[1] < prices[2]
+                or row[0] > time.time() * 1000 + 5_000
                 or time.time() * 1000 - row[0] > 2 * INTERVAL_MILLISECONDS["15m"]):
             return 0
         item = {"row": row, "closed": bool(candle.get("x"))}
