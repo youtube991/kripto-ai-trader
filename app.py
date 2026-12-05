@@ -311,6 +311,11 @@ INTERVAL_MILLISECONDS = {
 }
 
 
+def is_fresh_market_event(event_ms, max_age_seconds=30, future_tolerance_seconds=5):
+    now_ms = int(time.time() * 1000)
+    return now_ms - max_age_seconds * 1000 <= int(event_ms) <= now_ms + future_tolerance_seconds * 1000
+
+
 def normalize_market_klines(rows, source, interval):
     """Validate, de-duplicate, sort and freshness-check exchange candles."""
     interval_ms = INTERVAL_MILLISECONDS.get(interval)
@@ -557,6 +562,8 @@ def update_global_websocket_prices(message):
                 if not symbol or price <= 0:
                     continue
                 event_ms = int(row.get("E") or time.time() * 1000)
+                if not is_fresh_market_event(event_ms, max_age_seconds=30):
+                    continue
                 event_at = datetime.fromtimestamp(event_ms / 1000, tz=timezone.utc).isoformat()
                 global_ws_prices[symbol] = {
                     "price": price, "updated_at": event_at, "received_monotonic": received_at
@@ -642,6 +649,8 @@ def update_tr_websocket_prices(message):
                 if not symbol or price <= 0:
                     continue
                 event_ms = int(row.get("E") or time.time() * 1000)
+                if not is_fresh_market_event(event_ms, max_age_seconds=30):
+                    continue
                 event_at = datetime.fromtimestamp(event_ms / 1000, tz=timezone.utc).isoformat()
                 tr_ws_prices[symbol] = {"price": price, "quote_volume": quote_volume, "updated_at": event_at, "received_monotonic": received_at}
                 latest_event_at = event_at
@@ -865,12 +874,20 @@ def update_tr_websocket_klines(message):
         interval = str(candle.get("i") or "")
         if not symbol or interval != "15m" or not candle:
             return 0
+        event_ms = int(payload.get("E") or time.time() * 1000)
         row = [
             int(candle.get("t") or 0), str(candle.get("o") or "0"),
             str(candle.get("h") or "0"), str(candle.get("l") or "0"),
             str(candle.get("c") or "0"), str(candle.get("v") or "0")
         ]
-        if row[0] <= 0 or min(float(row[1]), float(row[2]), float(row[3]), float(row[4])) <= 0:
+        prices = [float(value) for value in row[1:5]]
+        volume = float(row[5])
+        if (not is_fresh_market_event(event_ms, max_age_seconds=30)
+                or row[0] <= 0 or min(prices) <= 0 or volume < 0
+                or prices[1] < max(prices[0], prices[3])
+                or prices[2] > min(prices[0], prices[3])
+                or prices[1] < prices[2]
+                or time.time() * 1000 - row[0] > 2 * INTERVAL_MILLISECONDS["15m"]):
             return 0
         item = {"row": row, "closed": bool(candle.get("x"))}
         key = (symbol, interval)
@@ -1010,11 +1027,18 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
         if subscribed:
             if last_message_age is None or last_message_age > 60:
                 raise RuntimeError("Binance TR WebSocket mum akışı güncel değil; eski mumlarla sinyal üretilmedi.")
-            closed_count = sum(1 for item in history if item.get("closed"))
+            closed_history = [item for item in history if item.get("closed")]
+            closed_count = len(closed_history)
             if closed_count < 60:
                 raise RuntimeError(
                     f"Binance TR canlı mum geçmişi hazırlanıyor: {closed_count}/60 tamamlanmış 15 dk mum."
                 )
+            recent_closed = closed_history[-60:]
+            interval_ms = INTERVAL_MILLISECONDS["15m"]
+            if (time.time() * 1000 - int(recent_closed[-1]["row"][0]) > interval_ms * 2
+                    or any(int(b["row"][0]) - int(a["row"][0]) > interval_ms * 2
+                           for a, b in zip(recent_closed, recent_closed[1:]))):
+                raise RuntimeError("Binance TR geçmiş mumları arasında boşluk var veya son mum eski; sinyal üretilmedi.")
             return [item["row"] for item in history[-min(120, max(61, int(limit))):]]
     with tr_klines_cache_lock:
         cached = tr_klines_cache.get(cache_key)
@@ -1295,10 +1319,18 @@ def get_all_spot_prices(max_age=30):
         except Exception as binance_error:
             rows = okx_public_get("/market/tickers", {"instType": "SPOT"})
             fresh = {}
+            now_ms = int(time.time() * 1000)
             for item in rows:
                 symbol = okx_symbol_to_binance(item.get("instId"))
-                if symbol and item.get("last"):
-                    fresh[symbol] = float(item["last"])
+                try:
+                    event_ms = int(item.get("ts") or 0)
+                    last_price = float(item.get("last") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if (symbol and item.get("instType", "SPOT") == "SPOT"
+                        and last_price > 0 and event_ms > 0
+                        and now_ms - 30_000 <= event_ms <= now_ms + 5_000):
+                    fresh[symbol] = last_price
             if not fresh:
                 raise RuntimeError("Binance ve OKX fiyat verisi alınamadı") from binance_error
             source = "OKX"
