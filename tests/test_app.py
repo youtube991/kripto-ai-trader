@@ -102,6 +102,7 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
         trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
+        trader.tr_ws_kline_symbol_last_message_monotonic["BTCTRY"] = trader.tr_ws_kline_last_message_monotonic
         trader.tr_klines_cache.clear()
         for i in range(20):
             trader.tr_ws_klines[("BTCTRY","15m")] = [
@@ -118,6 +119,7 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
         trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
+        trader.tr_ws_kline_symbol_last_message_monotonic["BTCTRY"] = trader.tr_ws_kline_last_message_monotonic
         history = []
         for i in range(60):
             history.append({"row":[i*900000,"100","101","99","100","10"],"closed":True})
@@ -129,6 +131,21 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(result[-1][0], 60*900000)
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = set()
+
+    def test_tr_kline_freshness_is_checked_per_symbol(self):
+        import time
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = {"BTCTRY", "ETHTRY"}
+        trader.tr_ws_kline_symbol_last_message_monotonic = {"BTCTRY": time.monotonic()-120, "ETHTRY": time.monotonic()}
+        trader.tr_ws_klines[("BTCTRY","15m")] = [
+            {"row":[i*900000,"100","101","99","100","10"],"closed":True} for i in range(60)
+        ]
+        with patch.object(trader.requests, "get", side_effect=AssertionError("REST must not be called")):
+            with self.assertRaisesRegex(RuntimeError, "akışı güncel değil"):
+                trader.get_binance_tr_klines("BTCTRY","15m",120)
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = set()
+        trader.tr_ws_kline_symbol_last_message_monotonic = {}
 
     def test_binance_tr_klines_raw_list_response_is_cached(self):
         trader.tr_klines_cache.clear()
@@ -394,6 +411,7 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
         trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
+        trader.tr_ws_kline_symbol_last_message_monotonic["BTCTRY"] = trader.tr_ws_kline_last_message_monotonic
         trader.tr_ws_klines[("BTCTRY", "15m")] = [
             {"row": [1700000000000, "100", "105", "99", "103", "250"], "closed": True}
         ]
