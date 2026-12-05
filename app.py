@@ -131,6 +131,11 @@ public_api_last_call = 0.0
 public_api_backoff_until = 0.0
 ticker_24h_cache = {"ts": 0.0, "data": []}
 ticker_24h_cache_lock = threading.RLock()
+okx_request_lock = threading.RLock()
+okx_last_call = 0.0
+okx_backoff_until = 0.0
+okx_response_cache = {}
+OKX_MIN_REQUEST_SPACING = max(0.12, float(os.getenv("OKX_MIN_REQUEST_SPACING_SECONDS", "0.12")))
 position_candle_check = {}
 ai_training_lock = threading.RLock()
 ai_training_state = {"running": False, "started_at": None, "finished_at": None, "result": None, "error": None}
@@ -245,14 +250,117 @@ def set_setting(key, value):
 def now():
     return datetime.now(timezone.utc).isoformat()
 
+def retry_after_seconds(response, default_seconds):
+    """Honor both numeric and HTTP-date Retry-After values."""
+    value = (getattr(response, "headers", {}) or {}).get("Retry-After")
+    if not value:
+        return default_seconds
+    try:
+        return max(1, int(float(value)))
+    except (TypeError, ValueError):
+        try:
+            from email.utils import parsedate_to_datetime
+            retry_at = parsedate_to_datetime(value)
+            return max(1, int((retry_at - datetime.now(timezone.utc)).total_seconds()))
+        except Exception:
+            return default_seconds
+
+
 def okx_public_get(path, params=None):
-    """Unauthenticated OKX public market-data fallback for shared-host Binance IP bans."""
+    """Rate-limited, short-cache OKX public market-data adapter."""
+    global okx_last_call, okx_backoff_until
+    params = params or {}
+    cache_key = (path, json.dumps(params, sort_keys=True, separators=(",", ":")))
+    current = time.monotonic()
+    with okx_request_lock:
+        cached = okx_response_cache.get(cache_key)
+        ttl = 8 if path.endswith("/tickers") else 5
+        if cached and current - cached["ts"] <= ttl:
+            return cached["data"]
+        wait = okx_backoff_until - current
+        if wait > 0:
+            raise RuntimeError(f"OKX API güvenli beklemede: {int(wait)} saniye.")
+        spacing = OKX_MIN_REQUEST_SPACING - (current - okx_last_call)
+        if spacing > 0:
+            time.sleep(spacing)
+        okx_last_call = time.monotonic()
     response = requests.get("https://www.okx.com/api/v5" + path, params=params, timeout=15)
+    if response.status_code in (418, 429):
+        delay = retry_after_seconds(response, 60)
+        with okx_request_lock:
+            okx_backoff_until = max(okx_backoff_until, time.monotonic() + delay)
+        raise RuntimeError(f"OKX hız sınırı HTTP {response.status_code}; {delay} saniye bekleniyor.")
     response.raise_for_status()
     payload = response.json()
     if not isinstance(payload, dict) or str(payload.get("code")) != "0":
         raise RuntimeError("OKX piyasa verisi geçerli yanıt vermedi")
-    return payload.get("data") or []
+    data = payload.get("data") or []
+    if not isinstance(data, list):
+        raise RuntimeError("OKX piyasa verisi liste biçiminde değil")
+    with okx_request_lock:
+        okx_response_cache[cache_key] = {"ts": time.monotonic(), "data": data}
+    return data
+
+
+INTERVAL_MILLISECONDS = {
+    "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
+    "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
+    "4h": 14_400_000, "6h": 21_600_000, "8h": 28_800_000,
+    "12h": 43_200_000, "1d": 86_400_000, "3d": 259_200_000,
+    "1w": 604_800_000
+}
+
+
+def is_fresh_market_event(event_ms, max_age_seconds=30, future_tolerance_seconds=5):
+    now_ms = int(time.time() * 1000)
+    return now_ms - max_age_seconds * 1000 <= int(event_ms) <= now_ms + future_tolerance_seconds * 1000
+
+
+def normalize_market_klines(rows, source, interval):
+    """Validate, de-duplicate, sort and freshness-check exchange candles."""
+    interval_ms = INTERVAL_MILLISECONDS.get(interval)
+    if not interval_ms:
+        raise RuntimeError("Desteklenmeyen mum aralığı.")
+    now_ms = int(time.time() * 1000)
+    by_open_time = {}
+    for raw in rows or []:
+        if not isinstance(raw, (list, tuple)) or len(raw) < 6:
+            continue
+        try:
+            open_time = int(raw[0])
+            values = [float(raw[i]) for i in range(1, 6)]
+            open_price, high, low, close, volume = values
+            if (open_time <= 0 or open_time > now_ms + 5_000
+                    or min(open_price, high, low, close) <= 0 or volume < 0
+                    or high < max(open_price, close) or low > min(open_price, close)
+                    or high < low):
+                continue
+            if source == "OKX" and len(raw) >= 9:
+                closed = str(raw[8]) == "1"
+            elif len(raw) >= 7:
+                closed = int(raw[6]) < now_ms
+            else:
+                closed = open_time < (now_ms // interval_ms) * interval_ms
+            by_open_time[open_time] = [
+                open_time, str(raw[1]), str(raw[2]), str(raw[3]),
+                str(raw[4]), str(raw[5]), bool(closed)
+            ]
+        except (TypeError, ValueError, OverflowError):
+            continue
+    normalized = [by_open_time[key] for key in sorted(by_open_time)]
+    if not normalized:
+        raise RuntimeError(f"{source} geçerli mum verisi döndürmedi.")
+    latest_open = normalized[-1][0]
+    if now_ms - latest_open > interval_ms * 2:
+        raise RuntimeError(f"{source} mum verisi güncel değil; eski mumlarla sinyal üretilmedi.")
+    return normalized
+
+
+def completed_market_klines(candles):
+    """Use exchange-confirmed closed bars; legacy six-field fixtures drop the last bar."""
+    if candles and len(candles[0]) >= 7:
+        return [row for row in candles if row[6] is True]
+    return candles[:-1]
 
 
 def okx_symbol_to_binance(inst_id):
@@ -272,20 +380,29 @@ def get_24h_tickers():
         try:
             okx_rows = okx_public_get("/market/tickers", {"instType": "SPOT"})
             data = []
+            now_ms = int(time.time() * 1000)
             for row in okx_rows:
                 symbol = okx_symbol_to_binance(row.get("instId"))
-                if not symbol or not symbol.endswith("USDT"):
+                if not symbol or not symbol.endswith("USDT") or row.get("instType", "SPOT") != "SPOT":
                     continue
-                data.append({"symbol": symbol, "lastPrice": row.get("last", "0"),
-                             "quoteVolume": row.get("volCcy24h", "0"),
-                             "source": "OKX"})
+                try:
+                    price = float(row.get("last") or 0)
+                    quote_volume = float(row.get("volCcy24h") or 0)
+                    event_ms = int(row.get("ts") or now_ms)
+                except (TypeError, ValueError):
+                    continue
+                if price <= 0 or quote_volume <= 0 or abs(now_ms - event_ms) > 120_000:
+                    continue
+                data.append({"symbol": symbol, "lastPrice": str(price),
+                             "quoteVolume": str(quote_volume), "source": "OKX"})
             if not data:
                 raise RuntimeError("OKX üzerinde taranabilir USDT spot paritesi bulunamadı")
             log.warning("Binance ticker erişilemedi; piyasa taraması OKX verisine geçti: %s", binance_error)
         except Exception as fallback_error:
             with ticker_24h_cache_lock:
-                if ticker_24h_cache["data"]:
-                    log.warning("İki veri kaynağı da erişilemedi; son başarılı ticker önbelleği kullanılıyor.")
+                cached_age = time.monotonic() - ticker_24h_cache["ts"]
+                if ticker_24h_cache["data"] and cached_age <= 120:
+                    log.warning("İki veri kaynağı da erişilemedi; yalnızca %s saniyelik ticker önbelleği kullanılıyor.", int(cached_age))
                     return ticker_24h_cache["data"]
             raise RuntimeError("Binance ve OKX piyasa verisi alınamadı: " + str(fallback_error)[:180]) from binance_error
     with ticker_24h_cache_lock:
@@ -331,7 +448,8 @@ def public_get(path, params=None):
 def get_klines(symbol, interval="15m", limit=120):
     """Prefer Binance candles, transparently fall back to equivalent OKX USDT spot candles."""
     try:
-        candles = public_get("/api/v3/klines", {"symbol": symbol, "interval": interval, "limit": limit})
+        raw_candles = public_get("/api/v3/klines", {"symbol": symbol, "interval": interval, "limit": limit})
+        candles = normalize_market_klines(raw_candles, "Binance Global", interval)
         market_data_sources[symbol] = "Binance Global"
         return candles
     except Exception as binance_error:
@@ -342,13 +460,7 @@ def get_klines(symbol, interval="15m", limit=120):
         try:
             rows = okx_public_get("/market/candles", {"instId": inst_id, "bar": interval, "limit": str(limit)})
             # OKX returns newest-first; normalize to Binance's oldest-first six-field layout.
-            normalized = []
-            for row in reversed(rows):
-                if len(row) < 6:
-                    continue
-                normalized.append([int(row[0]), row[1], row[2], row[3], row[4], row[5]])
-            if not normalized:
-                raise RuntimeError("OKX mum verisi boş")
+            normalized = normalize_market_klines(rows, "OKX", interval)
             market_data_sources[symbol] = "OKX"
             return normalized
         except Exception as fallback_error:
@@ -450,6 +562,8 @@ def update_global_websocket_prices(message):
                 if not symbol or price <= 0:
                     continue
                 event_ms = int(row.get("E") or time.time() * 1000)
+                if not is_fresh_market_event(event_ms, max_age_seconds=30):
+                    continue
                 event_at = datetime.fromtimestamp(event_ms / 1000, tz=timezone.utc).isoformat()
                 global_ws_prices[symbol] = {
                     "price": price, "updated_at": event_at, "received_monotonic": received_at
@@ -535,6 +649,8 @@ def update_tr_websocket_prices(message):
                 if not symbol or price <= 0:
                     continue
                 event_ms = int(row.get("E") or time.time() * 1000)
+                if not is_fresh_market_event(event_ms, max_age_seconds=30):
+                    continue
                 event_at = datetime.fromtimestamp(event_ms / 1000, tz=timezone.utc).isoformat()
                 tr_ws_prices[symbol] = {"price": price, "quote_volume": quote_volume, "updated_at": event_at, "received_monotonic": received_at}
                 latest_event_at = event_at
@@ -653,22 +769,27 @@ def persist_tr_candle(symbol, interval, item):
 
 
 def load_tr_candle_history(symbols):
-    """Restore recent TR-native completed candles from the persistent database."""
+    """Restore recent TR-native completed candles; DB outages must not block live streams."""
     restored = 0
-    with db() as c:
-        for symbol in symbols:
-            rows = c.execute("""SELECT open_time, open, high, low, close, volume
-                FROM market_candles WHERE symbol=? AND interval=? AND closed=TRUE
-                ORDER BY open_time DESC LIMIT 121""", (str(symbol).upper(), "15m")).fetchall()
-            history = [{
-                "row": [int(row["open_time"]), str(row["open"]), str(row["high"]),
-                        str(row["low"]), str(row["close"]), str(row["volume"])],
-                "closed": True
-            } for row in reversed(rows)]
-            if history:
-                with tr_ws_klines_lock:
-                    tr_ws_klines[(str(symbol).upper(), "15m")] = history
-                restored += len(history)
+    try:
+        with db() as c:
+            for symbol in symbols:
+                rows = c.execute("""SELECT open_time, open, high, low, close, volume
+                    FROM market_candles WHERE symbol=? AND interval=? AND closed=TRUE
+                    ORDER BY open_time DESC LIMIT 121""", (str(symbol).upper(), "15m")).fetchall()
+                history = [{
+                    "row": [int(row["open_time"]), str(row["open"]), str(row["high"]),
+                            str(row["low"]), str(row["close"]), str(row["volume"])],
+                    "closed": True
+                } for row in reversed(rows)]
+                if history:
+                    with tr_ws_klines_lock:
+                        tr_ws_klines[(str(symbol).upper(), "15m")] = history
+                    restored += len(history)
+    except Exception as exc:
+        log.warning("Binance TR mum geçmişi veritabanından geri yüklenemedi; canlı WebSocket biriktirmesi sürdürülecek: %s",
+                    str(exc)[:160])
+        return restored
     if restored:
         log.info("Binance TR geçmişi kalıcı veritabanından geri yüklendi: %s tamamlanmış mum.", restored)
     return restored
@@ -703,14 +824,12 @@ def backfill_tr_candles_once(symbols):
             response = requests.get(BINANCE_TR_KLINES_URL,
                 params={"symbol": market_symbol, "interval": "15m", "limit": 120}, timeout=15)
             if response.status_code in (418, 429):
-                retry_after = response.headers.get("Retry-After")
-                try:
-                    delay = max(1, int(float(retry_after))) if retry_after else (900 if response.status_code == 418 else 60)
-                except (TypeError, ValueError):
-                    delay = 900 if response.status_code == 418 else 60
+                delay = retry_after_seconds(response, 900 if response.status_code == 418 else 60)
                 with tr_api_lock:
                     tr_api_backoff_until = max(tr_api_backoff_until, time.monotonic() + delay)
-                log.warning("Binance TR geçmiş mum doldurma HTTP %s; REST denemeleri %s saniye durduruldu, WebSocket biriktirmeye devam edecek.", response.status_code, delay)
+                with tr_backfill_lock:
+                    tr_backfill_attempted.discard(market_symbol)
+                log.warning("Binance TR geçmiş mum doldurma HTTP %s; Retry-After gereği %s saniye bekleniyor, WebSocket biriktirmeye devam edecek.", response.status_code, delay)
                 return
             response.raise_for_status()
             payload = response.json()
@@ -724,24 +843,31 @@ def backfill_tr_candles_once(symbols):
                 raise RuntimeError("Binance TR geçmiş mum yanıt biçimi geçersiz")
             if not isinstance(rows, list):
                 raise RuntimeError("Binance TR geçmiş mum listesi geçersiz")
-            normalized = []
-            recent_rows = rows[-121:]
-            for index, raw in enumerate(recent_rows):
-                if not isinstance(raw, (list, tuple)) or len(raw) < 6:
-                    continue
-                row = [int(raw[0]), str(raw[1]), str(raw[2]), str(raw[3]), str(raw[4]), str(raw[5])]
-                if row[0] <= 0 or min(float(row[1]), float(row[2]), float(row[3]), float(row[4])) <= 0:
-                    continue
-                item = {"row": row, "closed": index < len(recent_rows) - 1}
-                normalized.append(item)
-                if item["closed"]:
-                    persist_tr_candle(market_symbol, "15m", item)
+            validated_rows = normalize_market_klines(rows[-121:], "Binance TR", "15m")
+            normalized = [
+                {"row": row[:6], "closed": bool(row[6])}
+                for row in validated_rows
+            ]
+            # Keep a valid REST snapshot in memory even if persistence is temporarily offline.
             with tr_ws_klines_lock:
                 tr_ws_klines[(market_symbol, "15m")] = normalized
+            persistence_error = None
+            for item in normalized:
+                if item["closed"]:
+                    try:
+                        persist_tr_candle(market_symbol, "15m", item)
+                    except Exception as exc:
+                        persistence_error = exc
+                        break
+            if persistence_error:
+                log.warning("Binance TR geçmiş mumları RAM'e alındı ancak veritabanına yazılamadı: %s",
+                            str(persistence_error)[:160])
             closed_count = sum(1 for item in normalized if item["closed"])
             log.info("Binance TR resmî REST geçmişi alındı: %s · %s/60 kapanmış mum.", market_symbol, closed_count)
         except Exception as exc:
-            log.warning("Binance TR geçmiş mum doldurma başarısız (%s): %s; resmî WebSocket biriktirmesi sürecek.", market_symbol, str(exc)[:180])
+            with tr_backfill_lock:
+                tr_backfill_attempted.discard(market_symbol)
+            log.warning("Binance TR geçmiş mum doldurma başarısız (%s): %s; sonraki normal tarama döngüsünde yeniden denenecek.", market_symbol, str(exc)[:180])
 
 
 def update_tr_websocket_klines(message):
@@ -758,12 +884,21 @@ def update_tr_websocket_klines(message):
         interval = str(candle.get("i") or "")
         if not symbol or interval != "15m" or not candle:
             return 0
+        event_ms = int(payload.get("E") or time.time() * 1000)
         row = [
             int(candle.get("t") or 0), str(candle.get("o") or "0"),
             str(candle.get("h") or "0"), str(candle.get("l") or "0"),
             str(candle.get("c") or "0"), str(candle.get("v") or "0")
         ]
-        if row[0] <= 0 or min(float(row[1]), float(row[2]), float(row[3]), float(row[4])) <= 0:
+        prices = [float(value) for value in row[1:5]]
+        volume = float(row[5])
+        if (not is_fresh_market_event(event_ms, max_age_seconds=30)
+                or row[0] <= 0 or min(prices) <= 0 or volume < 0
+                or prices[1] < max(prices[0], prices[3])
+                or prices[2] > min(prices[0], prices[3])
+                or prices[1] < prices[2]
+                or row[0] > time.time() * 1000 + 5_000
+                or time.time() * 1000 - row[0] > 2 * INTERVAL_MILLISECONDS["15m"]):
             return 0
         item = {"row": row, "closed": bool(candle.get("x"))}
         key = (symbol, interval)
@@ -903,11 +1038,18 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
         if subscribed:
             if last_message_age is None or last_message_age > 60:
                 raise RuntimeError("Binance TR WebSocket mum akışı güncel değil; eski mumlarla sinyal üretilmedi.")
-            closed_count = sum(1 for item in history if item.get("closed"))
+            closed_history = [item for item in history if item.get("closed")]
+            closed_count = len(closed_history)
             if closed_count < 60:
                 raise RuntimeError(
                     f"Binance TR canlı mum geçmişi hazırlanıyor: {closed_count}/60 tamamlanmış 15 dk mum."
                 )
+            recent_closed = closed_history[-60:]
+            interval_ms = INTERVAL_MILLISECONDS["15m"]
+            if (time.time() * 1000 - int(recent_closed[-1]["row"][0]) > interval_ms * 2
+                    or any(int(b["row"][0]) - int(a["row"][0]) > interval_ms * 2
+                           for a, b in zip(recent_closed, recent_closed[1:]))):
+                raise RuntimeError("Binance TR geçmiş mumları arasında boşluk var veya son mum eski; sinyal üretilmedi.")
             return [item["row"] for item in history[-min(120, max(61, int(limit))):]]
     with tr_klines_cache_lock:
         cached = tr_klines_cache.get(cache_key)
@@ -927,20 +1069,7 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
         timeout=15
     )
     if response.status_code in (418, 429):
-        retry_after = response.headers.get("Retry-After")
-        delay = None
-        if retry_after:
-            try:
-                delay = max(1, int(float(retry_after)))
-            except (TypeError, ValueError):
-                try:
-                    from email.utils import parsedate_to_datetime
-                    retry_at = parsedate_to_datetime(retry_after)
-                    delay = max(1, int((retry_at - datetime.now(timezone.utc)).total_seconds()))
-                except Exception:
-                    delay = None
-        if delay is None:
-            delay = 900 if response.status_code == 418 else 60
+        delay = retry_after_seconds(response, 900 if response.status_code == 418 else 60)
         with tr_api_lock:
             tr_api_backoff_until = max(tr_api_backoff_until, time.monotonic() + delay)
         log.warning("Binance TR hız sınırı (%s); TR istekleri %s saniye durduruldu.", response.status_code, delay)
@@ -957,6 +1086,7 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
             raise RuntimeError("Binance TR mum verisi beklenmeyen formatta")
     else:
         raise RuntimeError("Binance TR mum verisi beklenmeyen formatta")
+    data = normalize_market_klines(data, "Binance TR", interval)
     with tr_klines_cache_lock:
         tr_klines_cache[cache_key] = {"ts": time.monotonic(), "data": data}
     return data
@@ -984,6 +1114,9 @@ def scan_binance_tr_market():
             raise RuntimeError("Binance TR mum akışı ile aktif spot pariteler eşleşmiyor; güvenli tarama ertelendi.")
         log.info("Binance TR taraması mum akışıyla aynı pariteleri kullanıyor: %s",
                  ",".join(sorted(selected_symbols)))
+        # Re-attempt historical warmup only after the shared Retry-After cooldown expires.
+        # A 418/429 never triggers a tight retry loop; the normal TR scan cadence governs retries.
+        backfill_tr_candles_once(sorted(selected_symbols))
         selected = [
             market for market in markets
             if str(market.get("symbol") or "").replace("_", "").upper() in selected_symbols
@@ -994,7 +1127,7 @@ def scan_binance_tr_market():
             raw_symbol = str(market["symbol"]).replace("_", "")
             try:
                 candles = get_binance_tr_klines(raw_symbol, "15m", 120)
-                closed = candles[:-1]
+                closed = completed_market_klines(candles)
                 if len(closed) < 60:
                     continue
                 item = score_market(raw_symbol, closed, source="Binance TR")
@@ -1047,7 +1180,7 @@ def scan_market():
             try:
                 k = get_klines(sym, "15m", 120)
                 # Only score completed candles; the live candle can repaint signals.
-                closed = k[:-1]
+                closed = completed_market_klines(k)
                 if len(closed) < 60:
                     continue
                 results.append(score_market(sym, closed))
@@ -1090,7 +1223,7 @@ def fast_scan_market():
             try:
                 candles = get_klines(symbol, "1m", 35)
                 # Ignore the still-forming candle to avoid unstable readings.
-                closed = candles[:-1]
+                closed = completed_market_klines(candles)
                 if len(closed) < 25:
                     continue
                 x = indicators(closed)
@@ -1185,10 +1318,18 @@ def get_all_spot_prices(max_age=30):
         except Exception as binance_error:
             rows = okx_public_get("/market/tickers", {"instType": "SPOT"})
             fresh = {}
+            now_ms = int(time.time() * 1000)
             for item in rows:
                 symbol = okx_symbol_to_binance(item.get("instId"))
-                if symbol and item.get("last"):
-                    fresh[symbol] = float(item["last"])
+                try:
+                    event_ms = int(item.get("ts") or 0)
+                    last_price = float(item.get("last") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if (symbol and item.get("instType", "SPOT") == "SPOT"
+                        and last_price > 0 and event_ms > 0
+                        and now_ms - 30_000 <= event_ms <= now_ms + 5_000):
+                    fresh[symbol] = last_price
             if not fresh:
                 raise RuntimeError("Binance ve OKX fiyat verisi alınamadı") from binance_error
             source = "OKX"
@@ -1654,8 +1795,8 @@ def api_status():
     with tr_ws_klines_lock:
         tr_kline_symbols_snapshot = sorted(tr_ws_kline_symbols)
         tr_kline_closed_counts = {
-            symbol: sum(1 for item in history if item.get("closed"))
-            for (symbol, interval), history in tr_ws_klines.items() if interval == "15m"
+            symbol: sum(1 for item in tr_ws_klines.get((symbol, "15m"), []) if item.get("closed"))
+            for symbol in tr_kline_symbols_snapshot
         }
         tr_kline_last_message_snapshot = tr_ws_kline_last_message_at
         tr_kline_message_age_snapshot = (
@@ -1664,8 +1805,11 @@ def api_status():
         )
         tr_kline_total_messages_snapshot = tr_ws_kline_total_messages
         tr_kline_symbol_ages = {
-            symbol: round(max(0, time.monotonic() - received), 1)
-            for symbol, received in tr_ws_kline_symbol_last_message_monotonic.items()
+            symbol: (
+                round(max(0, time.monotonic() - tr_ws_kline_symbol_last_message_monotonic[symbol]), 1)
+                if symbol in tr_ws_kline_symbol_last_message_monotonic else None
+            )
+            for symbol in tr_kline_symbols_snapshot
         }
         tr_kline_connected_snapshot = tr_ws_kline_connected
     with tr_ws_prices_lock:
@@ -1691,6 +1835,11 @@ def api_status():
                         "tr_scan_error":state["tr_scan_error"],
                         "trade_exchange":setting("trade_exchange", "global"),
                         "tr_api_cooldown_active": time.monotonic() < tr_api_backoff_until,
+                        "tr_api_cooldown_remaining_seconds": round(max(0, tr_api_backoff_until - time.monotonic()), 1),
+                        "okx_api_cooldown_active": time.monotonic() < okx_backoff_until,
+                        "okx_api_cooldown_remaining_seconds": round(max(0, okx_backoff_until - time.monotonic()), 1),
+                        "okx_cached_market_data_snapshots": len(okx_response_cache),
+                        "global_candle_data_sources": dict(sorted(market_data_sources.items())[:30]),
                         "global_websocket_connected": global_ws_connected,
                         "global_websocket_last_message_at": global_message_at,
                         "global_websocket_last_event_at": global_event_at,
