@@ -346,7 +346,7 @@ class AppSmokeTests(unittest.TestCase):
              ]):
             result = trader.get_24h_tickers()
         self.assertEqual({item["symbol"] for item in result}, {"BTCUSDT", "ETHUSDT"})
-        self.assertEqual(result[0]["lastPrice"], "65000")
+        self.assertEqual(float(result[0]["lastPrice"]), 65000.0)
         trader.ticker_24h_cache.update({"ts": 0.0, "data": []})
 
     def test_tr_scanner_uses_exact_kline_subscription_symbols(self):
