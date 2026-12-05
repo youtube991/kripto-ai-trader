@@ -572,5 +572,29 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(restored, 0)
         self.assertNotIn(("BTCTRY", "15m"), trader.tr_ws_klines)
 
+
+    def test_tr_backfill_keeps_history_in_memory_if_database_write_fails(self):
+        trader.tr_ws_klines.clear()
+        trader.tr_backfill_attempted.clear()
+        trader.tr_api_backoff_until = 0
+        trader.tr_api_last_call = 0
+        now_ms = int(__import__("time").time() * 1000)
+        rows = [[now_ms - (65-i)*900000, "100", "105", "99", "103", "250"] for i in range(65)]
+        response = Mock(status_code=200)
+        response.headers = {}
+        response.json.return_value = rows
+        response.raise_for_status.return_value = None
+        with patch.object(trader.requests, "get", return_value=response), \
+             patch.object(trader, "persist_tr_candle", side_effect=RuntimeError("database unavailable")), \
+             patch.object(trader.time, "sleep"):
+            trader.backfill_tr_candles_once(["BTCTRY"])
+        self.assertEqual(len(trader.tr_ws_klines[("BTCTRY", "15m")]), 65)
+        self.assertEqual(
+            sum(1 for item in trader.tr_ws_klines[("BTCTRY", "15m")] if item["closed"]), 64
+        )
+        trader.tr_ws_klines.clear()
+        trader.tr_backfill_attempted.clear()
+        trader.tr_api_backoff_until = 0
+
 if __name__ == "__main__":
     unittest.main()
