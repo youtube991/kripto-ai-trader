@@ -56,6 +56,22 @@ class OpportunityRiskEngineTests(unittest.TestCase):
         short = dict(self.good, price_points=self.good["price_points"][-3:])
         self.assertEqual(opportunity_engine.analyze_opportunities({"NEWUSDT": short}, self.now_ms), [])
 
+    def test_allows_high_turnover_candidate_without_book_with_risk_penalty(self):
+        no_book = dict(self.good, bid=0, bid_qty=0, ask=0, ask_qty=0)
+        rows = opportunity_engine.analyze_opportunities({"NOB00KUSDT": no_book}, self.now_ms)
+        self.assertEqual(len(rows), 1)
+        self.assertFalse(rows[0]["order_book_confirmed"])
+        self.assertIsNone(rows[0]["spread_pct"])
+        self.assertGreaterEqual(rows[0]["fake_move_risk"], 25)
+        self.assertIn("Anlık alış-satış kademesi doğrulanamadı", rows[0]["risk_reasons"])
+
+    def test_rejects_low_turnover_candidate_without_book(self):
+        no_book = dict(self.good, bid=0, bid_qty=0, ask=0, ask_qty=0,
+                       quote_volume_24h=2_000_000)
+        self.assertEqual(
+            opportunity_engine.analyze_opportunities({"THINUSDT": no_book}, self.now_ms), []
+        )
+
     def test_ranks_stronger_opportunity_first(self):
         stronger = dict(self.good, quote_volume_24h=25_000_000, bid_qty=20000, ask_qty=1000)
         weaker = dict(self.good, quote_volume_24h=5_000_000, bid_qty=6000, ask_qty=5000)
