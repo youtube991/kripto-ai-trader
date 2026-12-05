@@ -37,14 +37,14 @@ _last_result = {"at": None, "endpoint": None, "symbol": None, "count": 0,
 def _retry_after(response):
     value = (getattr(response, "headers", {}) or {}).get("Retry-After")
     if not value:
-        return 60
+        return 900 if response.status_code == 418 else 60
     try:
         return max(1, int(float(value)))
     except (TypeError, ValueError):
         try:
             return max(1, int((parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()))
         except Exception:
-            return 60
+            return 900 if response.status_code == 418 else 60
 
 
 def _request(path, params, cache_key, ttl):
