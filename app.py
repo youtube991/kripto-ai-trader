@@ -54,6 +54,8 @@ tr_ws_prices = {}
 tr_ws_prices_lock = threading.RLock()
 tr_ws_thread_lock = threading.RLock()
 tr_ws_thread_started = False
+tr_ws_connected = False
+tr_ws_last_message_at = None
 
 app = Flask(__name__)
 app.secret_key = APP_SECRET
@@ -389,12 +391,14 @@ def score_market(symbol, k15, k5=None):
 
 def update_tr_websocket_prices(message):
     """Store Binance TR mini-ticker events with their exchange event timestamps."""
+    global tr_ws_last_message_at
     try:
         payload = json.loads(message) if isinstance(message, str) else message
         if isinstance(payload, dict) and isinstance(payload.get("data"), (dict, list)):
             payload = payload["data"]
         rows = payload if isinstance(payload, list) else [payload]
         received_at = time.monotonic()
+        tr_ws_last_message_at = now()
         with tr_ws_prices_lock:
             for row in rows:
                 if not isinstance(row, dict):
@@ -431,7 +435,9 @@ def tr_websocket_worker():
         try:
             def on_open(ws):
                 nonlocal delay
+                global tr_ws_connected
                 delay = 5
+                tr_ws_connected = True
                 log.info("Binance TR canlı fiyat WebSocket bağlantısı kuruldu.")
 
             def on_message(ws, message):
@@ -441,11 +447,13 @@ def tr_websocket_worker():
                 log.warning("Binance TR WebSocket bağlantı hatası: %s", str(error)[:180])
 
             def on_close(ws, status_code, message):
+                global tr_ws_connected
+                tr_ws_connected = False
                 log.warning("Binance TR WebSocket bağlantısı kapandı: %s %s", status_code, str(message or "")[:100])
 
             client = websocket.WebSocketApp(TR_WS_URL, on_open=on_open, on_message=on_message,
                                             on_error=on_error, on_close=on_close)
-            client.run_forever(ping_interval=0, ping_timeout=None, timeout=20)
+            client.run_forever(ping_interval=0, ping_timeout=None)
         except Exception as exc:
             log.warning("Binance TR WebSocket yeniden bağlanacak: %s", str(exc)[:180])
         time.sleep(delay)
@@ -1133,7 +1141,10 @@ def api_status():
                         "tr_signals":state["tr_signals"], "tr_last_scan":state["tr_last_scan"],
                         "tr_scan_error":state["tr_scan_error"],
                         "trade_exchange":setting("trade_exchange", "global"),
-                        "tr_api_cooldown_active": time.monotonic() < tr_api_backoff_until})
+                        "tr_api_cooldown_active": time.monotonic() < tr_api_backoff_until,
+                        "tr_websocket_connected": tr_ws_connected,
+                        "tr_websocket_last_message_at": tr_ws_last_message_at,
+                        "tr_websocket_symbols_cached": len(tr_ws_prices)})
 
 @app.get("/api/ai/status")
 def api_ai_status():
