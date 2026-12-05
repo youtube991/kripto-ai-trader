@@ -123,6 +123,21 @@ class AppSmokeTests(unittest.TestCase):
 
 
 
+    def test_binance_tr_websocket_prices_are_parsed_and_timestamped(self):
+        trader.tr_ws_prices.clear()
+        trader.update_tr_websocket_prices([{"e":"24hrMiniTicker","E":1700000000000,"s":"BTC_TRY","c":"2500000"}])
+        item = trader.get_tr_websocket_price("BTC_TRY", max_age=15)
+        self.assertIsNotNone(item)
+        self.assertEqual(item["price"], 2500000.0)
+        self.assertEqual(item["updated_at"], "2023-11-14T22:13:20+00:00")
+
+    def test_binance_tr_current_price_prefers_fresh_websocket(self):
+        trader.tr_ws_prices.clear()
+        trader.update_tr_websocket_prices({"e":"24hrMiniTicker","E":int(__import__("time").time()*1000),"s":"ETHTRY","c":"123456"})
+        with patch.object(trader, "get_binance_tr_klines", side_effect=AssertionError("REST must not be called")):
+            self.assertEqual(trader.current_price("ETHTRY", "tr"), 123456.0)
+        trader.tr_ws_prices.clear()
+
     def test_okx_symbol_normalization(self):
         self.assertEqual(trader.okx_symbol_to_binance("BTC-USDT"), "BTCUSDT")
         self.assertEqual(trader.okx_symbol_to_binance("ETH-EUR"), "ETHEUR")
