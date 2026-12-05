@@ -7,6 +7,7 @@ import os
 import re
 import time
 import threading
+import logging
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -14,6 +15,7 @@ import requests
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
+log = logging.getLogger("binance-tr-data-gateway")
 API_URL = os.getenv("BINANCE_TR_KLINES_URL", "https://api.binance.me/api/v1/klines")
 TOKEN = os.getenv("TR_DATA_SERVICE_TOKEN", "")
 MIN_SPACING = max(2.0, float(os.getenv("TR_DATA_MIN_REQUEST_SPACING_SECONDS", "3")))
@@ -91,16 +93,43 @@ def fetch_klines(symbol, interval, limit):
         if spacing > 0:
             time.sleep(spacing)
         _last_call = time.monotonic()
-    response = requests.get(API_URL, params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=15)
+    try:
+        response = requests.get(API_URL, params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=15)
+    except Exception as exc:
+        detail = f"upstream connection error: {str(exc)[:160]}"
+        with _lock:
+            _last_result.update({"at": datetime.now(timezone.utc).isoformat(),
+                                 "symbol": symbol, "error": detail, "upstream_status": None})
+        log.warning("Binance TR upstream bağlantı hatası (%s): %s", symbol, detail)
+        raise RuntimeError(detail) from exc
     if response.status_code in (418, 429):
         delay = _retry_after(response)
         with _lock:
             _cooldown_until = max(_cooldown_until, time.monotonic() + delay)
             _last_result.update({"at": datetime.now(timezone.utc).isoformat(),
-                                 "symbol": symbol, "error": f"HTTP {response.status_code}; {delay}s cooldown"})
-        raise RuntimeError(f"Binance TR HTTP {response.status_code}; {delay} saniye bekleniyor.")
-    response.raise_for_status()
-    payload = response.json()
+                                 "symbol": symbol, "error": f"HTTP {response.status_code}; {delay}s cooldown",
+                                 "upstream_status": response.status_code})
+        log.warning("Binance TR upstream HTTP %s (%s); %ss bekleme.", response.status_code, symbol, delay)
+        raise RuntimeError(f"Binance TR upstream HTTP {response.status_code}; {delay} saniye bekleniyor.")
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as exc:
+        body = str(getattr(response, "text", "") or "")[:180]
+        detail = f"upstream HTTP {response.status_code}: {body}"
+        with _lock:
+            _last_result.update({"at": datetime.now(timezone.utc).isoformat(),
+                                 "symbol": symbol, "error": detail,
+                                 "upstream_status": response.status_code})
+        log.warning("Binance TR upstream yanıtı başarısız (%s): %s", symbol, detail)
+        raise RuntimeError(detail) from exc
+    try:
+        payload = response.json()
+    except Exception as exc:
+        detail = f"upstream JSON parse error: {str(exc)[:120]}"
+        with _lock:
+            _last_result.update({"at": datetime.now(timezone.utc).isoformat(),
+                                 "symbol": symbol, "error": detail, "upstream_status": response.status_code})
+        raise RuntimeError(detail) from exc
     # Binance TR endpoints have returned both a raw kline array and the
     # {code, data} envelope. Accept both documented-in-practice shapes.
     if isinstance(payload, list):
@@ -118,7 +147,8 @@ def fetch_klines(symbol, interval, limit):
         _cache[key] = {"at": time.monotonic(), "rows": rows}
         _last_result.update({"at": datetime.now(timezone.utc).isoformat(),
                              "symbol": symbol, "count": len(rows),
-                             "source": "Binance TR REST / isolated collector", "error": None})
+                             "source": "Binance TR REST / isolated collector", "error": None,
+                             "upstream_status": response.status_code})
     return rows, False
 
 
@@ -164,4 +194,16 @@ def klines():
                         "count": len(rows), "cached": cached,
                         "source": "Binance TR native market data", "candles": rows[-limit:]})
     except Exception as exc:
-        return jsonify({"ok": False, "symbol": symbol, "error": str(exc)[:220]}), 503
+        error = str(exc)[:220]
+        with _lock:
+            _last_result.update({"at": datetime.now(timezone.utc).isoformat(),
+                                 "symbol": symbol, "error": error})
+            retry_after = max(0, int(_cooldown_until - time.monotonic()))
+            last_result = dict(_last_result)
+        log.warning("TR veri isteği başarısız (%s, %s): %s", symbol, interval, error)
+        response = jsonify({"ok": False, "symbol": symbol, "error": error,
+                            "upstream_status": last_result.get("upstream_status"),
+                            "cooldown_seconds": retry_after})
+        if retry_after:
+            response.headers["Retry-After"] = str(retry_after)
+        return response, 503
