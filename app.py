@@ -68,6 +68,15 @@ tr_ws_last_message_at = None
 tr_ws_last_event_at = None
 tr_ws_total_messages = 0
 tr_ws_last_message_symbol_count = 0
+TR_WS_KLINE_BASE_URL = os.getenv("BINANCE_TR_KLINE_WS_URL", "wss://stream-cloud.binance.tr/stream")
+tr_ws_klines = {}
+tr_ws_klines_lock = threading.RLock()
+tr_ws_kline_symbols = set()
+tr_ws_kline_connected = False
+tr_ws_kline_last_message_at = None
+tr_ws_kline_total_messages = 0
+tr_ws_kline_thread_started = False
+tr_ws_kline_thread_lock = threading.RLock()
 
 app = Flask(__name__)
 app.secret_key = APP_SECRET
@@ -579,6 +588,7 @@ def start_tr_websocket():
             return
         tr_ws_thread_started = True
     threading.Thread(target=tr_websocket_worker, daemon=True, name="binance-tr-websocket").start()
+    start_tr_kline_websocket()
 
 
 def get_binance_tr_symbols():
@@ -612,12 +622,122 @@ def get_binance_tr_symbols():
     return symbols
 
 
+def update_tr_websocket_klines(message):
+    """Maintain a rolling, exchange-native candle cache from Binance TR's official kline stream."""
+    global tr_ws_kline_last_message_at, tr_ws_kline_total_messages
+    try:
+        payload = json.loads(message) if isinstance(message, str) else message
+        if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+            payload = payload["data"]
+        if not isinstance(payload, dict) or payload.get("e") != "kline":
+            return 0
+        symbol = str(payload.get("s") or "").replace("_", "").upper()
+        candle = payload.get("k") or {}
+        interval = str(candle.get("i") or "")
+        if not symbol or interval != "15m" or not candle:
+            return 0
+        row = [
+            int(candle.get("t") or 0), str(candle.get("o") or "0"),
+            str(candle.get("h") or "0"), str(candle.get("l") or "0"),
+            str(candle.get("c") or "0"), str(candle.get("v") or "0")
+        ]
+        if row[0] <= 0 or min(float(row[1]), float(row[2]), float(row[3]), float(row[4])) <= 0:
+            return 0
+        item = {"row": row, "closed": bool(candle.get("x"))}
+        key = (symbol, interval)
+        with tr_ws_klines_lock:
+            history = tr_ws_klines.setdefault(key, [])
+            if history and history[-1]["row"][0] == row[0]:
+                history[-1] = item
+            elif not history or history[-1]["row"][0] < row[0]:
+                history.append(item)
+            else:
+                # Ignore out-of-order candle updates.
+                return 0
+            if len(history) > 121:
+                del history[:-121]
+            tr_ws_kline_last_message_at = now()
+            tr_ws_kline_total_messages += 1
+        return 1
+    except Exception as exc:
+        log.warning("Binance TR WebSocket mum mesajı çözümlenemedi: %s", exc)
+        return 0
+
+
+def tr_kline_websocket_worker():
+    """Subscribe only to the three TR pairs selected by the independent TR scanner."""
+    global tr_ws_kline_connected
+    if websocket is None:
+        log.error("Binance TR mum WebSocket başlatılamadı: websocket-client paketi kurulu değil.")
+        return
+    delay = 10
+    while True:
+        try:
+            markets = get_binance_tr_symbols()
+            symbols = [str(m.get("symbol") or "").replace("_", "").lower() for m in markets[:3]]
+            symbols = [s for s in symbols if s]
+            if not symbols:
+                raise RuntimeError("Binance TR mum akışı için aktif parite bulunamadı")
+            streams = "/".join(f"{symbol}@kline_15m" for symbol in symbols)
+            url = TR_WS_KLINE_BASE_URL + "?streams=" + streams
+            with tr_ws_klines_lock:
+                tr_ws_kline_symbols.clear()
+                tr_ws_kline_symbols.update(s.upper() for s in symbols)
+
+            def on_open(ws):
+                nonlocal delay
+                global tr_ws_kline_connected
+                delay = 10
+                tr_ws_kline_connected = True
+                log.info("Binance TR 15 dk mum WebSocket bağlantısı kuruldu: %s parite.", len(symbols))
+
+            def on_message(ws, message):
+                update_tr_websocket_klines(message)
+
+            def on_error(ws, error):
+                log.warning("Binance TR mum WebSocket hatası: %s", str(error)[:180])
+
+            def on_close(ws, status_code, message):
+                global tr_ws_kline_connected
+                tr_ws_kline_connected = False
+                log.warning("Binance TR mum WebSocket kapandı: %s %s", status_code, str(message or "")[:100])
+
+            client = websocket.WebSocketApp(url, on_open=on_open, on_message=on_message,
+                                            on_error=on_error, on_close=on_close)
+            client.run_forever(ping_interval=0, ping_timeout=None)
+        except Exception as exc:
+            tr_ws_kline_connected = False
+            log.warning("Binance TR mum akışı yeniden bağlanacak: %s", str(exc)[:180])
+        time.sleep(delay)
+        delay = min(120, delay * 2)
+
+
+def start_tr_kline_websocket():
+    global tr_ws_kline_thread_started
+    with tr_ws_kline_thread_lock:
+        if tr_ws_kline_thread_started:
+            return
+        tr_ws_kline_thread_started = True
+    threading.Thread(target=tr_kline_websocket_worker, daemon=True, name="binance-tr-kline-websocket").start()
+
+
 def get_binance_tr_klines(symbol, interval="15m", limit=120):
-    """Rate-limited and cached Binance TR public klines; supports raw-list/envelope responses."""
+    """Prefer Binance TR's own live kline stream; use REST only when no stream is subscribed."""
     global tr_api_last_call, tr_api_backoff_until
-    market_symbol = str(symbol).replace("_", "")
+    market_symbol = str(symbol).replace("_", "").upper()
     cache_key = (market_symbol, interval, int(limit))
     current = time.monotonic()
+    if interval == "15m":
+        with tr_ws_klines_lock:
+            subscribed = market_symbol in tr_ws_kline_symbols
+            history = list(tr_ws_klines.get((market_symbol, interval), []))
+        if subscribed:
+            closed_count = sum(1 for item in history if item.get("closed"))
+            if closed_count < 60:
+                raise RuntimeError(
+                    f"Binance TR canlı mum geçmişi hazırlanıyor: {closed_count}/60 tamamlanmış 15 dk mum."
+                )
+            return [item["row"] for item in history[-min(120, max(61, int(limit))):]]
     with tr_klines_cache_lock:
         cached = tr_klines_cache.get(cache_key)
         if cached and current - cached["ts"] < TR_KLINES_CACHE_SECONDS:
@@ -1306,6 +1426,10 @@ def api_status():
                         "global_websocket_total_messages": global_message_count,
                         "global_websocket_symbols_cached": len(global_cached_symbols),
                         "tr_websocket_connected": tr_ws_connected,
+                        "tr_kline_websocket_connected": tr_ws_kline_connected,
+                        "tr_kline_websocket_last_message_at": tr_ws_kline_last_message_at,
+                        "tr_kline_websocket_total_messages": tr_ws_kline_total_messages,
+                        "tr_kline_websocket_symbols": sorted(tr_ws_kline_symbols),
                         "tr_websocket_last_message_at": tr_message_at,
                         "tr_websocket_last_event_at": tr_event_at,
                         "tr_websocket_message_age_seconds": round(tr_message_age, 1) if tr_message_age is not None else None,
