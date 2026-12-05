@@ -352,8 +352,8 @@ class AppSmokeTests(unittest.TestCase):
             "json":lambda self: rows,
             "raise_for_status":lambda self: None
         })()
-        with patch.object(trader.requests, "get", return_value=response) as request, \\
-             patch.object(trader, "persist_tr_candle") as persist, \\
+        with patch.object(trader.requests, "get", return_value=response) as request, \
+             patch.object(trader, "persist_tr_candle") as persist, \
              patch.object(trader.time, "sleep"):
             trader.backfill_tr_candles_once(["BTCTRY"])
             trader.backfill_tr_candles_once(["BTCTRY"])
