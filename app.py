@@ -433,7 +433,6 @@ def update_global_websocket_prices(message):
                     continue
                 symbol = str(row.get("s") or "").upper()
                 price = float(row.get("c") or 0)
-                quote_volume = float(row.get("q") or 0)
                 if not symbol or price <= 0:
                     continue
                 event_ms = int(row.get("E") or time.time() * 1000)
@@ -518,6 +517,7 @@ def update_tr_websocket_prices(message):
                     continue
                 symbol = str(row.get("s") or "").replace("_", "").upper()
                 price = float(row.get("c") or 0)
+                quote_volume = float(row.get("q") or 0)
                 if not symbol or price <= 0:
                     continue
                 event_ms = int(row.get("E") or time.time() * 1000)
@@ -706,7 +706,7 @@ def tr_kline_websocket_worker():
                 symbols = rank_tr_symbols_by_volume(markets, {
                     symbol: {"quote_volume": volume} for symbol, volume in volumes.items()
                 }, 3)
-                if len(symbols) >= min(3, len(eligible)):
+                if len(symbols) >= min(3, len(markets)):
                     break
                 time.sleep(1)
             if not symbols:
