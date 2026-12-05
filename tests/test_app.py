@@ -410,6 +410,34 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(float(result[0]["lastPrice"]), 65000.0)
         trader.ticker_24h_cache.update({"ts": 0.0, "data": []})
 
+    def test_tr_scanner_keeps_ready_pairs_when_other_pair_is_rate_limited(self):
+        import time
+        trader.tr_ws_kline_symbols = {"BTCTRY","ETHTRY"}
+        trader.state["tr_signals"] = []
+        trader.state["tr_scan_error"] = None
+        current_open = (int(time.time()*1000)//900000)*900000
+        candles = [
+            [current_open-(60-i)*900000,"100","101","99","100","10",True]
+            for i in range(60)
+        ]
+        markets = [
+            {"symbol":"BTCTRY","baseAsset":"BTC","quoteAsset":"TRY"},
+            {"symbol":"ETHTRY","baseAsset":"ETH","quoteAsset":"TRY"},
+        ]
+        def candle_lookup(symbol, interval, limit):
+            if symbol == "BTCTRY":
+                return candles
+            raise RuntimeError("Binance TR API hız sınırında; güvenli bekleme sürüyor.")
+        with patch.object(trader, "get_binance_tr_symbols", return_value=markets), \\
+             patch.object(trader, "backfill_tr_candles_once"), \\
+             patch.object(trader, "get_binance_tr_klines", side_effect=candle_lookup), \\
+             patch.object(trader, "score_market", return_value={"score":88,"symbol":"BTCTRY"}):
+            result = trader.scan_binance_tr_market()
+        self.assertEqual(len(result),1)
+        self.assertEqual(trader.state["tr_signals"][0]["raw_symbol"],"BTCTRY")
+        self.assertIn("1/2",trader.state["tr_scan_error"])
+        trader.tr_ws_kline_symbols = set()
+
     def test_tr_scanner_uses_exact_kline_subscription_symbols(self):
         from unittest.mock import patch
         trader.tr_ws_klines.clear()
