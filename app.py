@@ -1202,16 +1202,29 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
         if subscribed:
             closed_history = [item for item in history if item.get("closed")]
             stream_fresh = last_message_age is not None and last_message_age <= 60
-            if stream_fresh and len(closed_history) >= 60:
+            if len(closed_history) >= 60:
                 recent_closed = closed_history[-60:]
                 interval_ms = INTERVAL_MILLISECONDS["15m"]
-                if (time.time() * 1000 - int(recent_closed[-1]["row"][0]) <= interval_ms * 2
-                        and not any(int(b["row"][0]) - int(a["row"][0]) > interval_ms * 2
-                                    for a, b in zip(recent_closed, recent_closed[1:]))):
-                    return [item["row"] for item in history[-min(120, max(61, int(limit))):]]
+                history_is_recent = (
+                    time.time() * 1000 - int(recent_closed[-1]["row"][0]) <= interval_ms * 2
+                    and not any(int(b["row"][0]) - int(a["row"][0]) > interval_ms * 2
+                                for a, b in zip(recent_closed, recent_closed[1:]))
+                )
+                if history_is_recent:
+                    # A validated, exchange-native closed-candle snapshot restored from
+                    # Postgres remains usable during a temporary REST 418/429 cooldown.
+                    # A live WS update is preferred, but must not be required every second
+                    # to reuse a recent 15m history.
+                    market_data_sources[market_symbol] = (
+                        "Binance TR (canlı WebSocket)" if stream_fresh
+                        else "Binance TR (doğrulanmış kayıtlı mum geçmişi)"
+                    )
+                    return [item["row"] + [True] for item in recent_closed[-min(120, max(60, int(limit))):]] + [
+                        item["row"] + [False] for item in history if not item.get("closed")
+                    ]
 
-            # A stale or warming WebSocket must not block the exchange's direct REST
-            # endpoint. Try the independent collector first, then paced direct REST.
+            # A stale or incomplete history must not create a signal. Try the independent
+            # TR collector first, then paced official REST; never substitute another exchange.
             try:
                 collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
                 if collector_candles:
@@ -1331,14 +1344,19 @@ def scan_binance_tr_market():
                 log.warning("Binance TR taraması atlandı %s: %s", raw_symbol, exc)
                 response = getattr(exc, "response", None)
                 if (response is not None and response.status_code in (418, 429)) or "hız sınırında" in str(exc).lower():
-                    log.warning("Binance TR hız sınırı nedeniyle kalan semboller bu taramada atlandı.")
-                    break
+                    log.warning("Binance TR hız sınırı nedeniyle %s paritesi atlandı; diğer hazır pariteler taranmaya devam edecek.", raw_symbol)
+                    continue
         results.sort(key=lambda item: item["score"], reverse=True)
         with lock:
             if results:
                 state["tr_signals"] = results[:12]
                 state["tr_last_scan"] = now()
-                state["tr_scan_error"] = None
+                missing = sorted(selected_symbols - {str(item.get("raw_symbol") or "").upper() for item in results})
+                state["tr_scan_error"] = (
+                    f"Kısmi tarama: {len(results)}/{len(selected_symbols)} parite hazır. "
+                    f"Mum geçmişi veya veri kaynağı bekleniyor: {', '.join(missing[:8])}"
+                    if missing else None
+                )
             else:
                 state["tr_scan_error"] = (
                     str(last_error)[:180] if last_error and

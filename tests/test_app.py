@@ -147,6 +147,33 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = set()
 
+    def test_recent_persisted_tr_history_is_reused_during_api_cooldown(self):
+        import time
+        trader.tr_ws_klines.clear()
+        trader.tr_ws_kline_symbols = {"BTCTRY"}
+        trader.tr_ws_kline_symbol_last_message_monotonic = {"BTCTRY": time.monotonic()-120}
+        trader.tr_api_backoff_until = time.monotonic()+300
+        current_open = (int(time.time()*1000)//900000)*900000
+        history = [
+            {"row":[current_open-(60-i)*900000,"100","101","99","100","10"],"closed":True}
+            for i in range(60)
+        ]
+        trader.tr_ws_klines[("BTCTRY","15m")] = history
+        try:
+            with patch.object(trader, "get_tr_collector_klines",
+                              side_effect=AssertionError("collector must not be needed")), \
+                 patch.object(trader.requests, "get",
+                              side_effect=AssertionError("rate-limited REST must not be called")):
+                result = trader.get_binance_tr_klines("BTCTRY","15m",120)
+            self.assertEqual(len(trader.completed_market_klines(result)),60)
+            self.assertEqual(trader.market_data_sources["BTCTRY"],
+                             "Binance TR (doğrulanmış kayıtlı mum geçmişi)")
+        finally:
+            trader.tr_ws_klines.clear()
+            trader.tr_ws_kline_symbols = set()
+            trader.tr_ws_kline_symbol_last_message_monotonic = {}
+            trader.tr_api_backoff_until = 0.0
+
     def test_tr_stale_ws_symbol_uses_direct_rest_fallback(self):
         import time
         trader.tr_ws_klines.clear()
@@ -382,6 +409,34 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual({item["symbol"] for item in result}, {"BTCUSDT", "ETHUSDT"})
         self.assertEqual(float(result[0]["lastPrice"]), 65000.0)
         trader.ticker_24h_cache.update({"ts": 0.0, "data": []})
+
+    def test_tr_scanner_keeps_ready_pairs_when_other_pair_is_rate_limited(self):
+        import time
+        trader.tr_ws_kline_symbols = {"BTCTRY","ETHTRY"}
+        trader.state["tr_signals"] = []
+        trader.state["tr_scan_error"] = None
+        current_open = (int(time.time()*1000)//900000)*900000
+        candles = [
+            [current_open-(60-i)*900000,"100","101","99","100","10",True]
+            for i in range(60)
+        ]
+        markets = [
+            {"symbol":"BTCTRY","baseAsset":"BTC","quoteAsset":"TRY"},
+            {"symbol":"ETHTRY","baseAsset":"ETH","quoteAsset":"TRY"},
+        ]
+        def candle_lookup(symbol, interval, limit):
+            if symbol == "BTCTRY":
+                return candles
+            raise RuntimeError("Binance TR API hız sınırında; güvenli bekleme sürüyor.")
+        with patch.object(trader, "get_binance_tr_symbols", return_value=markets), \
+             patch.object(trader, "backfill_tr_candles_once"), \
+             patch.object(trader, "get_binance_tr_klines", side_effect=candle_lookup), \
+             patch.object(trader, "score_market", return_value={"score":88,"symbol":"BTCTRY"}):
+            result = trader.scan_binance_tr_market()
+        self.assertEqual(len(result),1)
+        self.assertEqual(trader.state["tr_signals"][0]["raw_symbol"],"BTCTRY")
+        self.assertIn("1/2",trader.state["tr_scan_error"])
+        trader.tr_ws_kline_symbols = set()
 
     def test_tr_scanner_uses_exact_kline_subscription_symbols(self):
         from unittest.mock import patch
