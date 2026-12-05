@@ -433,6 +433,7 @@ def update_global_websocket_prices(message):
                     continue
                 symbol = str(row.get("s") or "").upper()
                 price = float(row.get("c") or 0)
+                quote_volume = float(row.get("q") or 0)
                 if not symbol or price <= 0:
                     continue
                 event_ms = int(row.get("E") or time.time() * 1000)
@@ -521,7 +522,7 @@ def update_tr_websocket_prices(message):
                     continue
                 event_ms = int(row.get("E") or time.time() * 1000)
                 event_at = datetime.fromtimestamp(event_ms / 1000, tz=timezone.utc).isoformat()
-                tr_ws_prices[symbol] = {"price": price, "updated_at": event_at, "received_monotonic": received_at}
+                tr_ws_prices[symbol] = {"price": price, "quote_volume": quote_volume, "updated_at": event_at, "received_monotonic": received_at}
                 latest_event_at = event_at
                 updated += 1
         if updated:
@@ -676,10 +677,33 @@ def tr_kline_websocket_worker():
     while True:
         try:
             markets = get_binance_tr_symbols()
-            symbols = [str(m.get("symbol") or "").replace("_", "").lower() for m in markets[:3]]
-            symbols = [s for s in symbols if s]
-            if not symbols:
+            if not markets:
                 raise RuntimeError("Binance TR mum akışı için aktif parite bulunamadı")
+            # The first symbols in the exchange list are alphabetically sorted and may be illiquid.
+            # Wait briefly for the mini-ticker feed, then subscribe to the highest 24h quote-volume pairs.
+            deadline = time.monotonic() + 30
+            symbols = []
+            while time.monotonic() < deadline:
+                with tr_ws_prices_lock:
+                    volumes = {
+                        str(symbol).replace("_", "").upper(): float(item.get("quote_volume") or 0)
+                        for symbol, item in tr_ws_prices.items()
+                    }
+                eligible = {
+                    str(m.get("symbol") or "").replace("_", "").upper()
+                    for m in markets if m.get("symbol")
+                }
+                ranked = sorted(
+                    ((symbol, volumes.get(symbol, 0.0)) for symbol in eligible),
+                    key=lambda pair: pair[1], reverse=True
+                )
+                symbols = [symbol.lower() for symbol, volume in ranked if volume > 0][:3]
+                if len(symbols) >= min(3, len(eligible)):
+                    break
+                time.sleep(1)
+            if not symbols:
+                raise RuntimeError("Binance TR canlı hacim verisi gelmedi; mum aboneliği ertelendi")
+            log.info("Binance TR mum akışı en yüksek 24 saatlik hacimli paritelere bağlanıyor: %s", ",".join(symbols))
             streams = "/".join(f"{symbol}@kline_15m" for symbol in symbols)
             url = TR_WS_KLINE_BASE_URL + "?streams=" + streams
             with tr_ws_klines_lock:
