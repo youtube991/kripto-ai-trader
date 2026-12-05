@@ -88,6 +88,16 @@ class GlobalDataGatewayTests(unittest.TestCase):
         self.assertGreaterEqual(int(result.headers["Retry-After"]), 89)
         self.assertGreaterEqual(gateway._tr_cooldown_until - __import__("time").monotonic(), 89)
 
+    def test_tr_418_without_retry_header_uses_long_cooldown(self):
+        response = Mock(status_code=418)
+        response.headers = {}
+        with patch.object(gateway.requests, "get", return_value=response):
+            result = gateway.app.test_client().get(
+                "/v1/tr-klines?symbol=BTCTRY&interval=15m&limit=60", headers=self.headers())
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(result.get_json()["upstream_status"], 418)
+        self.assertGreaterEqual(int(result.headers["Retry-After"]), 899)
+
     def test_okx_429_sets_retry_after_and_exposes_status(self):
         response = Mock(status_code=429)
         response.headers = {"Retry-After": "75"}
