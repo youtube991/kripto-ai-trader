@@ -39,7 +39,12 @@
 <p id="history-chart-status" class="muted">Geçmiş grafik verisi bekleniyor.</p>
 <div style="width:100%;overflow:hidden"><canvas id="history-chart" height="320" style="display:block;width:100%;height:320px;background:#0d1726;border-radius:10px"></canvas></div>
 </section>
-<section class="card"><h3>⚡ Hızlı fırsat radarı</h3><p class="muted">1 dakikalık mumlar · yaklaşık 90 saniyede bir tarama · Bu bölüm tek başına otomatik alım sinyali oluşturmaz. Son tarama: <span id="fast-scan-time">{{state.last_fast_scan or 'Henüz yok'}}</span></p><p id="fast-scan-status" class="muted">{% if state.fast_scan_error %}⚠ Son tarama verisi alınamadı; önceki sonuçlar korunuyor.{% else %}Tarama verisi bekleniyor.{% endif %}</p><div class="scroll"><table><tr><th>Coin</th><th>Fiyat (USDT)</th><th>Skor</th><th>5 dk değişim</th><th>Hacim oranı</th><th>RSI</th><th>İpuçları</th></tr><tbody id="fast-radar-body">{% for s in state.fast_signals %}<tr><td>{{s.symbol}}</td><td>{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td class="{{'good' if s.change_5m > 0 else 'bad'}}">{{s.change_5m}}%</td><td>{{s.volume_ratio}}x</td><td>{{s.rsi}}</td><td>{{' · '.join(s.reasons[:2])}}</td></tr>{% else %}<tr><td colspan="7">Hızlı tarama sonuçları bekleniyor.</td></tr>{% endfor %}</tbody></table></div>{% if state.fast_scan_error %}<p class="bad">Hızlı tarama verisi geçici olarak alınamadı.</p>{% endif %}</section>
+<section class="card"><h3>⚡ Üç aşamalı hızlı fırsat radarı</h3><p class="muted">Binance Global tüm USDT spot pariteleri WebSocket üzerinden izlenir. Yaklaşık 10 saniyede bir değerlendirilir; otomatik emir açmaz. Son değerlendirme: <span id="fast-scan-time">{{state.last_fast_scan or 'Veri bekleniyor'}}</span></p><p id="fast-scan-status" class="muted">Canlı piyasa akışı bekleniyor.</p>
+<h4>1. Hacim patlaması</h4><p class="muted">Kendi geçmiş dakikalarına göre olağan dışı hacim artışı gösteren coinler.</p><div class="scroll"><table><thead><tr><th>Coin</th><th>Fiyat</th><th>Hacim oranı</th><th>Son dk hacim farkı (USDT)</th><th>Skor</th></tr></thead><tbody id="fast-volume-body"><tr><td colspan="5">Veri bekleniyor.</td></tr></tbody></table></div>
+<h4>2. Fiyat ivmesi</h4><p class="muted">1, 3 ve 5 dakikalık fiyat hızlanması.</p><div class="scroll"><table><thead><tr><th>Coin</th><th>Fiyat</th><th>1 dk</th><th>3 dk</th><th>5 dk</th><th>Skor</th></tr></thead><tbody id="fast-momentum-body"><tr><td colspan="6">Veri bekleniyor.</td></tr></tbody></table></div>
+<h4>3. Erken fırsat</h4><p class="muted">Hacim, fiyat ivmesi ve yukarı yönlü fiyat adımlarını birlikte değerlendirir. Yukarı adım oranı gerçek emir defteri alım baskısı değil, fiyat akışı göstergesidir.</p><div class="scroll"><table><thead><tr><th>Coin</th><th>Fiyat</th><th>Hacim oranı</th><th>3 dk değişim</th><th>Yukarı adım oranı</th><th>Skor</th></tr></thead><tbody id="fast-early-body"><tr><td colspan="6">Veri bekleniyor.</td></tr></tbody></table></div>
+<h4>Herhangi bir aşamada yakalananlar</h4><div class="scroll"><table><thead><tr><th>Coin</th><th>Fiyat</th><th>Bulunduğu aşamalar</th><th>Skor</th></tr></thead><tbody id="fast-radar-body"><tr><td colspan="4">Veri bekleniyor.</td></tr></tbody></table></div>
+<p class="muted">Hacim, Binance mini-ticker'ın 24 saatlik kotasyon hacmindeki pozitif değişimden türetilen yaklaşık göstergedir; pencere dışına çıkan eski işlemler nedeniyle bire bir mum hacmi değildir. Hacim karşılaştırması için geçmiş referansın ısınması gerekir. Sinyaller kâr garantisi vermez.</p></section>
 <section class="card"><h3>Açık pozisyonlar <small id="position-count"></small></h3><p class="muted">Anlık kâr/zarar tahmini; işlem ücretleri dâhil. İz süren stop, +1R seviyesinden sonra devreye girer. <span id="position-feed-status">Fiyat akışı kontrol ediliyor…</span></p><div class="scroll"><table><thead><tr><th>Borsa / Parite</th><th>Giriş</th><th>Anlık</th><th>Miktar</th><th>Açık K/Z</th><th>Koruma stopu</th><th>Hedef</th><th>En yüksek</th><th>Mod</th></tr></thead><tbody id="positions-body">{% for t in positions %}<tr><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.5f'|format(t.amount)}}</td><td>—</td><td>{{'%.6f'|format(t.trailing_stop or t.stop)}}</td><td>{{'%.6f'|format(t.target)}}</td><td>{{'%.6f'|format(t.high_water or t.entry)}}</td><td>{{t.mode}}</td></tr>{% else %}<tr><td colspan="9">Açık pozisyon yok.</td></tr>{% endfor %}</tbody></table></div></section>
 <section class="card"><h3>İşlem geçmişi</h3><div class="scroll"><table><tr><th>Tarih</th><th>Borsa / Parite</th><th>Coin</th><th>Giriş</th><th>Çıkış</th><th>K/Z</th><th>Durum</th><th>Neden</th></tr>{% for t in trades %}<tr><td>{{t.opened_at[:16]}}</td><td>{{(t.exchange or 'global')|upper}} / {{t.quote_asset or 'USDT'}}</td><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.exit) if t.exit else '-'}}</td><td>{{'%.3f'|format(t.pnl)}}</td><td>{{t.status}}</td><td>{{t.reason or '-'}}</td></tr>{% else %}<tr><td colspan="8">Henüz işlem yok.</td></tr>{% endfor %}</table></div></section>
 <p class="muted">Bilgilendirme: Sinyaller kural tabanlıdır, yatırım tavsiyesi veya kâr garantisi değildir. Canlı emirler bu dağıtımda kapalıdır. Ücretsiz sunucuda yerel SQLite verileri yeniden başlatmalarda kaybolabilir.</p><p><a href="/api/status" style="color:#6ba8ff">API durum verisi</a> · <a href="/api/trades" style="color:#6ba8ff">İşlem verisi</a></p><script>
@@ -303,52 +308,17 @@
 })();
 </script><script>
 (async function(){
-  const body = document.getElementById("fast-radar-body");
-  const stamp = document.getElementById("fast-scan-time");
-  const scanStatus = document.getElementById("fast-scan-status");
-  if (!body) return;
-  async function refreshRadar(){
-    try {
-      const response = await fetch("/api/status", {cache:"no-store"});
-      if (!response.ok) return;
-      const data = await response.json();
-      if (stamp && data.last_fast_scan) stamp.textContent = data.last_fast_scan;
-      if (scanStatus) {
-        scanStatus.textContent = data.fast_scan_error
-          ? "⚠ Binance verisi geçici olarak alınamadı; son başarılı sonuçlar gösteriliyor."
-          : "● Hızlı tarama verisi güncel.";
-        scanStatus.className = data.fast_scan_error ? "bad" : "good";
-      }
-      const signals = data.fast_signals || [];
-      body.replaceChildren();
-      if (!signals.length) {
-        const row = document.createElement("tr");
-        const cell = document.createElement("td");
-        cell.colSpan = 7; cell.textContent = "Hızlı tarama sonuçları bekleniyor.";
-        row.appendChild(cell); body.appendChild(row); return;
-      }
-      for (const s of signals) {
-        const row = document.createElement("tr");
-        const values = [s.symbol, Number(s.price).toLocaleString("en-US",{maximumFractionDigits:10}),
-          String(s.score)+"/100", String(s.change_5m)+"%", String(s.volume_ratio)+"x",
-          String(s.rsi), (s.reasons || []).slice(0,2).join(" · ")];
-        values.forEach((value, index) => {
-          const cell = document.createElement("td");
-          cell.textContent = value;
-          if (index === 1) {
-            cell.dataset.liveSymbol = s.symbol;
-            cell.title = "Mum verisi kaynağı: "+(s.price_source||"Bilinmiyor");
-          }
-          if (index === 3) cell.className = Number(s.change_5m) > 0 ? "good" : "bad";
-          if (index === 6 && s.price_source) cell.textContent += " · Kaynak: "+s.price_source;
-          row.appendChild(cell);
-        });
-        body.appendChild(row);
-      }
-    } catch (e) {}
-  }
-  refreshRadar();
-  setInterval(refreshRadar, 10000);
+ const ids={volume:"fast-volume-body",momentum:"fast-momentum-body",early:"fast-early-body",combined:"fast-radar-body"};
+ const stamp=document.getElementById("fast-scan-time"),status=document.getElementById("fast-scan-status");
+ function render(id,rows,cols,empty){const body=document.getElementById(id);if(!body)return;body.replaceChildren();if(!rows||!rows.length){const tr=document.createElement("tr"),td=document.createElement("td");td.colSpan=cols.length;td.textContent=empty;tr.appendChild(td);body.appendChild(tr);return;}for(const x of rows){const tr=document.createElement("tr");for(const fn of cols){const td=document.createElement("td");td.textContent=String(fn(x));tr.appendChild(td);}body.appendChild(tr);}}
+ async function refresh(){try{const r=await fetch("/api/status",{cache:"no-store"});if(!r.ok)return;const d=await r.json();if(stamp&&d.last_fast_scan)stamp.textContent=d.last_fast_scan;if(status){status.textContent=d.fast_scan_error?"⚠ "+d.fast_scan_error:"● Canlı tüm-piyasa verisi değerlendiriliyor.";status.className=d.fast_scan_error?"bad":"good";}
+ const price=x=>Number(x.price).toLocaleString("en-US",{maximumFractionDigits:10}),score=x=>x.score+"/100";
+ render(ids.volume,d.fast_volume_signals,[x=>x.symbol,price,x=>x.volume_ratio+"x",x=>Number(x.quote_volume_1m).toLocaleString("en-US",{maximumFractionDigits:2}),score],"Hacim patlaması eşiğini geçen coin yok.");
+ render(ids.momentum,d.fast_momentum_signals,[x=>x.symbol,price,x=>x.change_1m+"%",x=>x.change_3m+"%",x=>x.change_5m+"%",score],"Fiyat ivmesi eşiğini geçen coin yok.");
+ render(ids.early,d.fast_early_signals,[x=>x.symbol,price,x=>x.volume_ratio+"x",x=>x.change_3m+"%",x=>Math.round(x.uptick_ratio*100)+"%",score],"Üçlü erken fırsat koşulu henüz oluşmadı.");
+ render(ids.combined,d.fast_signals,[x=>x.symbol,price,x=>(x.stages||[]).join(" · "),score],"Henüz hiçbir aşamada aday bulunmadı.");
+ }catch(e){}}
+ refresh();setInterval(refresh,5000);
 })();
 </script><script>
 (function(){

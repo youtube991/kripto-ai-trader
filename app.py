@@ -20,7 +20,7 @@ APP_SECRET = os.getenv("APP_SECRET") or secrets.token_urlsafe(48)
 DB_PATH = os.getenv("DB_PATH", "trader.db")
 DATABASE_URL = os.getenv("DATABASE_URL", "").replace("postgres://", "postgresql://", 1)
 SCAN_INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "300")))
-FAST_SCAN_INTERVAL = max(90, int(os.getenv("FAST_SCAN_INTERVAL_SECONDS", "90")))
+FAST_SCAN_INTERVAL = max(10, min(15, int(os.getenv("FAST_SCAN_INTERVAL_SECONDS", "10"))))
 POSITION_CHECK_INTERVAL = max(15, int(os.getenv("POSITION_CHECK_INTERVAL_SECONDS", "15")))
 MAX_POSITIONS = min(10, max(1, int(os.getenv("MAX_POSITIONS", "3"))))
 RISK_PER_TRADE = min(0.02, max(0.0025, float(os.getenv("RISK_PER_TRADE", "0.01"))))
@@ -58,6 +58,8 @@ TR_WS_URL = os.getenv("BINANCE_TR_WS_URL", "wss://stream-cloud.binance.tr/ws/!mi
 GLOBAL_WS_URL = os.getenv("BINANCE_GLOBAL_WS_URL", "wss://stream.binance.com:9443/ws/!miniTicker@arr")
 global_ws_prices = {}
 global_ws_prices_lock = threading.RLock()
+global_radar_history = {}
+global_radar_history_lock = threading.RLock()
 global_ws_thread_lock = threading.RLock()
 global_ws_thread_started = False
 global_ws_connected = False
@@ -123,7 +125,7 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("kripto-ai-trader")
 
 state = {"running": False, "mode": "paper", "last_scan": None, "market_status": "Hazır",
-         "signals": [], "fast_signals": [], "last_fast_scan": None, "fast_scan_error": None, "scan_error": None,
+         "signals": [], "fast_signals": [], "fast_volume_signals": [], "fast_momentum_signals": [], "fast_early_signals": [], "last_fast_scan": None, "fast_scan_error": None, "scan_error": None,
          "tr_signals": [], "tr_last_scan": None, "tr_scan_error": None, "thread_started": False}
 lock = threading.RLock()
 price_cache = {"ts": 0.0, "prices": {}, "updated_at": None,
@@ -558,8 +560,37 @@ def score_market(symbol, k15, k5=None, source=None):
 
 
 
+def record_global_radar_tick(symbol, price, quote_volume, event_ms):
+    """Keep compact all-market minute turnover buckets and ten-second price samples."""
+    minute = int(event_ms // 60000)
+    with global_radar_history_lock:
+        item = global_radar_history.get(symbol)
+        if item is None:
+            item = {"price": price, "last_event_ms": event_ms, "last_quote_volume": quote_volume,
+                    "price_points": [], "volume_buckets": []}
+            global_radar_history[symbol] = item
+            return
+        previous_quote = item.get("last_quote_volume", 0.0)
+        # q is a rolling 24h quote volume; positive deltas are an approximate turnover proxy.
+        delta = max(0.0, quote_volume - previous_quote) if quote_volume > 0 and previous_quote > 0 else 0.0
+        item["last_quote_volume"] = quote_volume
+        item["price"] = price
+        item["last_event_ms"] = event_ms
+        buckets = item["volume_buckets"]
+        if not buckets or buckets[-1][0] != minute:
+            buckets.append([minute, 0.0])
+            if len(buckets) > 26:
+                del buckets[:-26]
+        buckets[-1][1] += delta
+        points = item["price_points"]
+        if not points or event_ms - points[-1][0] >= 10000:
+            points.append([event_ms, price])
+            if len(points) > 40:
+                del points[:-40]
+
+
 def update_global_websocket_prices(message):
-    """Cache actual Binance Global mini-ticker messages for server-side position marks."""
+    """Cache Global mini-ticker marks and feed the all-market opportunity radar."""
     global global_ws_last_message_at, global_ws_last_event_at, global_ws_total_messages
     try:
         payload = json.loads(message) if isinstance(message, str) else message
@@ -567,8 +598,7 @@ def update_global_websocket_prices(message):
             payload = payload["data"]
         rows = payload if isinstance(payload, list) else [payload]
         received_at = time.monotonic()
-        updated = 0
-        latest_event_at = None
+        updated, latest_event_at = 0, None
         with global_ws_prices_lock:
             for row in rows:
                 if not isinstance(row, dict):
@@ -584,6 +614,12 @@ def update_global_websocket_prices(message):
                 global_ws_prices[symbol] = {
                     "price": price, "updated_at": event_at, "received_monotonic": received_at
                 }
+                try:
+                    quote_volume = float(row.get("q") or 0)
+                    if quote_volume >= 0:
+                        record_global_radar_tick(symbol, price, quote_volume, event_ms)
+                except (TypeError, ValueError):
+                    pass
                 latest_event_at = event_at
                 updated += 1
             if updated:
@@ -1348,77 +1384,82 @@ def scan_market():
         return []
 
 
+def evaluate_fast_radar(history, now_ms=None):
+    """Evaluate volume, price momentum and early-opportunity stages independently."""
+    now_ms = int(now_ms or time.time() * 1000)
+    volume_signals, momentum_signals, early_signals = [], [], []
+    for symbol, item in (history or {}).items():
+        try:
+            price=float(item.get("price") or 0); last_event=int(item.get("last_event_ms") or 0)
+            if price<=0 or now_ms-last_event>30000: continue
+            points=item.get("price_points") or []
+            if len(points)<2: continue
+            def change_over(ms):
+                candidates=[p for p in points if int(p[0])<=now_ms-ms]
+                if not candidates:return 0.0
+                base=float(candidates[-1][1])
+                return (price/base-1)*100 if base>0 else 0.0
+            c1,c3,c5=change_over(60000),change_over(180000),change_over(300000)
+            recent=[p for p in points if int(p[0])>=now_ms-180000]
+            moves=[1 if float(b[1])>float(a[1]) else 0 for a,b in zip(recent,recent[1:])]
+            uptick=sum(moves)/len(moves) if moves else 0.0
+            buckets=item.get("volume_buckets") or []; minute=now_ms//60000
+            current=float(buckets[-1][1]) if buckets and int(buckets[-1][0])==minute else 0.0
+            completed=[float(b[1]) for b in buckets if int(b[0])<minute][-20:]
+            baseline=sum(completed)/len(completed) if len(completed)>=5 else 0.0
+            ratio=current/baseline if baseline>0 else 0.0
+            common={"symbol":symbol,"price":price,"volume_ratio":round(ratio,2),
+                    "quote_volume_1m":round(current,2),"change_1m":round(c1,2),
+                    "change_3m":round(c3,2),"change_5m":round(c5,2),
+                    "uptick_ratio":round(uptick,2)}
+            if ratio>=3.0 and current>=5000 and completed:
+                volume_signals.append(dict(common,score=min(100,int(35+min(ratio,8)*8)),
+                    reasons=["Son dakika hacim farkı kendi geçmiş ortalamasının en az 3 katı"]))
+            mscore=0; mreasons=[]
+            if c1>=0.35: mscore+=35; mreasons.append("1 dk fiyat ivmesi pozitif")
+            if c3>=0.75: mscore+=35; mreasons.append("3 dk fiyat ivmesi güçlü")
+            if c5>=1.2: mscore+=30; mreasons.append("5 dk yükseliş devam ediyor")
+            if mscore: momentum_signals.append(dict(common,score=min(100,mscore),reasons=mreasons))
+            escore=0; ereasons=[]
+            if ratio>=1.8 and current>=3000 and completed: escore+=35; ereasons.append("Hacim artışı teyidi")
+            if max(c1,c3,c5)>=0.5: escore+=35; ereasons.append("Kısa vadeli fiyat ivmesi")
+            if uptick>=0.60 and len(moves)>=3: escore+=30; ereasons.append("Yukarı yönlü fiyat adımları baskın")
+            if escore>=65: early_signals.append(dict(common,score=escore,reasons=ereasons))
+        except (TypeError,ValueError,IndexError,ZeroDivisionError): continue
+    for group in (volume_signals,momentum_signals,early_signals):
+        group.sort(key=lambda x:x["score"],reverse=True)
+    combined={}
+    for stage,rows in (("Hacim patlaması",volume_signals),("Fiyat ivmesi",momentum_signals),("Erken fırsat",early_signals)):
+        for row in rows:
+            item=combined.setdefault(row["symbol"],dict(row,stages=[]))
+            item["stages"].append(stage)
+            item["score"]=max(item["score"],row["score"])
+    return volume_signals[:20],momentum_signals[:20],early_signals[:20],sorted(combined.values(),key=lambda x:x["score"],reverse=True)[:30]
+
+
 def fast_scan_market():
-    """Fast 1-minute momentum/volume radar; informational only, never opens trades."""
+    """Evaluate all observed Binance Global spot symbols without REST fan-out."""
     try:
-        # Reuse the shared 24h snapshot; never issue a second heavyweight ticker request.
-        tickers = get_24h_tickers()
-        eligible = [t for t in tickers if t["symbol"].endswith("USDT")
-                    and not any(q in t["symbol"] for q in ("UPUSDT","DOWNUSDT","BULLUSDT","BEARUSDT"))
-                    and float(t.get("quoteVolume", 0)) > 2_000_000]
-        eligible.sort(key=lambda t: float(t.get("quoteVolume", 0)), reverse=True)
-        results = []
-        for ticker in eligible[:4]:
-            symbol = ticker["symbol"]
-            try:
-                candles = get_klines(symbol, "1m", 35)
-                # Ignore the still-forming candle to avoid unstable readings.
-                closed = completed_market_klines(candles)
-                if len(closed) < 25:
-                    continue
-                x = indicators(closed)
-                closes = [float(k[4]) for k in closed]
-                volumes = [float(k[5]) for k in closed]
-                change_5m = (closes[-1] / closes[-6] - 1) * 100
-                baseline = sum(volumes[-25:-5]) / 20
-                volume_ratio = (sum(volumes[-5:]) / (baseline * 5)) if baseline else 0
-                score, reasons = 0, []
-                if x["ema9"] > x["ema21"]:
-                    score += 25; reasons.append("1 dk EMA momentumu pozitif")
-                if 45 <= x["rsi"] <= 72:
-                    score += 20; reasons.append("RSI uygun bölgede")
-                if volume_ratio >= 1.5:
-                    score += 25; reasons.append("Son 5 dk hacmi belirgin arttı")
-                elif volume_ratio >= 1.2:
-                    score += 12; reasons.append("Hacim yükseliyor")
-                if change_5m >= 0.4:
-                    score += 20; reasons.append("5 dk fiyat momentumu pozitif")
-                elif change_5m >= 0.15:
-                    score += 10; reasons.append("Fiyat hareketi hızlanıyor")
-                if x["price"] > x["ema9"]:
-                    score += 10; reasons.append("Fiyat kısa EMA üzerinde")
-                if x["rsi"] > 78:
-                    score -= 20; reasons.append("Aşırı alım riski")
-                if change_5m <= -1.5:
-                    score -= 30; reasons.append("Kısa vadeli düşüş filtresi")
-                results.append({
-                    "symbol": symbol, "price": x["price"],
-                    "price_source": market_data_sources.get(symbol, "Binance Global"),
-                    "score": max(0, min(100, score)),
-                    "rsi": round(x["rsi"], 1),
-                    "volume_ratio": round(volume_ratio, 2),
-                    "change_5m": round(change_5m, 2),
-                    "trend": "Yükseliş" if x["ema9"] > x["ema21"] else "Zayıf",
-                    "reasons": reasons
-                })
-                time.sleep(0.05)
-            except Exception as e:
-                log.warning("Hızlı tarama atlandı %s: %s", symbol, e)
-                if "hız sınırında" in str(e).lower() or "rate limit" in str(e).lower():
-                    break
-        results.sort(key=lambda item: item["score"], reverse=True)
+        with global_radar_history_lock:
+            snapshot={s:{"price":v.get("price"),"last_event_ms":v.get("last_event_ms"),
+                         "price_points":[list(p) for p in v.get("price_points",[])],
+                         "volume_buckets":[list(b) for b in v.get("volume_buckets",[])]}
+                      for s,v in global_radar_history.items()}
+        volumes,momentum,early,combined=evaluate_fast_radar(snapshot)
         with lock:
-            if results:
-                state["fast_signals"] = results[:10]
-                state["last_fast_scan"] = now()
-                state["fast_scan_error"] = None
+            if snapshot:
+                state["fast_volume_signals"]=volumes
+                state["fast_momentum_signals"]=momentum
+                state["fast_early_signals"]=early
+                state["fast_signals"]=combined
+                state["last_fast_scan"]=now()
+                state["fast_scan_error"]=None
             else:
-                state["fast_scan_error"] = "Binance mum verisi alınamadı veya hız sınırı aktif; önceki sonuçlar korunuyor."
-        return results
-    except Exception as e:
-        with lock:
-            state["fast_scan_error"] = str(e)
-        log.warning("Hızlı fırsat taraması başarısız: %s", e)
+                state["fast_scan_error"]="Binance Global tüm-piyasa WebSocket verisi henüz oluşmadı."
+        return combined
+    except Exception as exc:
+        with lock: state["fast_scan_error"]=str(exc)[:220]
+        log.warning("Üç aşamalı fırsat radarı başarısız: %s",exc)
         return []
 
 def exchange():
@@ -2085,6 +2126,9 @@ def api_status():
                         "last_scan":state["last_scan"],"last_fast_scan":state["last_fast_scan"],
                         "status":state["market_status"],"error":state["scan_error"],
                         "signals":state["signals"][:15],"fast_signals":state["fast_signals"],
+                        "fast_volume_signals":state["fast_volume_signals"],
+                        "fast_momentum_signals":state["fast_momentum_signals"],
+                        "fast_early_signals":state["fast_early_signals"],
                         "fast_scan_error":state["fast_scan_error"],
                         "tr_signals":state["tr_signals"], "tr_last_scan":state["tr_last_scan"],
                         "tr_scan_error":state["tr_scan_error"],
