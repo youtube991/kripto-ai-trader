@@ -472,6 +472,7 @@ class AppSmokeTests(unittest.TestCase):
             [now_ms - 900000, "10", "12", "9", "11", "100", "1", "0", "1"],
             [now_ms - 900000, "10", "8", "9", "11", "100", "1", "0", "1"],
             ["bad", "1", "2", "1", "2", "3", "1", "0", "1"],
+            [now_ms + 60_000, "10", "12", "9", "11", "100", "1", "0", "1"],
         ]
         result = trader.normalize_market_klines(rows, "OKX", "15m")
         self.assertEqual(len(result), 2)
