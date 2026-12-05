@@ -74,6 +74,7 @@ tr_ws_klines_lock = threading.RLock()
 tr_ws_kline_symbols = set()
 tr_ws_kline_connected = False
 tr_ws_kline_last_message_at = None
+tr_ws_kline_last_message_monotonic = 0.0
 tr_ws_kline_total_messages = 0
 tr_ws_kline_thread_started = False
 tr_ws_kline_thread_lock = threading.RLock()
@@ -624,7 +625,7 @@ def get_binance_tr_symbols():
 
 def update_tr_websocket_klines(message):
     """Maintain a rolling, exchange-native candle cache from Binance TR's official kline stream."""
-    global tr_ws_kline_last_message_at, tr_ws_kline_total_messages
+    global tr_ws_kline_last_message_at, tr_ws_kline_last_message_monotonic, tr_ws_kline_total_messages
     try:
         payload = json.loads(message) if isinstance(message, str) else message
         if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
@@ -657,6 +658,7 @@ def update_tr_websocket_klines(message):
             if len(history) > 121:
                 del history[:-121]
             tr_ws_kline_last_message_at = now()
+            tr_ws_kline_last_message_monotonic = time.monotonic()
             tr_ws_kline_total_messages += 1
         return 1
     except Exception as exc:
@@ -731,7 +733,10 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
         with tr_ws_klines_lock:
             subscribed = market_symbol in tr_ws_kline_symbols
             history = list(tr_ws_klines.get((market_symbol, interval), []))
+            last_message_age = time.monotonic() - tr_ws_kline_last_message_monotonic if tr_ws_kline_last_message_monotonic else None
         if subscribed:
+            if last_message_age is None or last_message_age > 60:
+                raise RuntimeError("Binance TR WebSocket mum akışı güncel değil; eski mumlarla sinyal üretilmedi.")
             closed_count = sum(1 for item in history if item.get("closed"))
             if closed_count < 60:
                 raise RuntimeError(
@@ -1402,6 +1407,10 @@ def api_status():
             for (symbol, interval), history in tr_ws_klines.items() if interval == "15m"
         }
         tr_kline_last_message_snapshot = tr_ws_kline_last_message_at
+        tr_kline_message_age_snapshot = (
+            round(max(0, time.monotonic() - tr_ws_kline_last_message_monotonic), 1)
+            if tr_ws_kline_last_message_monotonic else None
+        )
         tr_kline_total_messages_snapshot = tr_ws_kline_total_messages
         tr_kline_connected_snapshot = tr_ws_kline_connected
     with tr_ws_prices_lock:
@@ -1437,6 +1446,7 @@ def api_status():
                         "tr_websocket_connected": tr_ws_connected,
                         "tr_kline_websocket_connected": tr_kline_connected_snapshot,
                         "tr_kline_websocket_last_message_at": tr_kline_last_message_snapshot,
+                        "tr_kline_websocket_message_age_seconds": tr_kline_message_age_snapshot,
                         "tr_kline_websocket_total_messages": tr_kline_total_messages_snapshot,
                         "tr_kline_websocket_symbols": tr_kline_symbols_snapshot,
                         "tr_kline_websocket_closed_candles": tr_kline_closed_counts,
