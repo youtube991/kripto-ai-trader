@@ -781,6 +781,44 @@ class AppSmokeTests(unittest.TestCase):
             trader.tr_api_backoff_until = old_backoff
             trader.tr_symbol_price_cache.clear()
 
+    def test_tr_position_depth5_stream_parser_caches_best_bid_from_combined_payload(self):
+        import time
+        trader.tr_position_book_prices.clear()
+        payload = {
+            "stream": "acttry@depth5",
+            "data": {
+                "lastUpdateId": 42,
+                "bids": [["12.30", "100"]],
+                "asks": [["12.35", "80"]],
+            },
+        }
+        self.assertEqual(trader.update_tr_position_book_prices(payload), 1)
+        cached = trader.tr_position_book_prices["ACTTRY"]
+        self.assertEqual(cached["bid"], 12.30)
+        self.assertEqual(cached["ask"], 12.35)
+        self.assertLessEqual(time.monotonic() - cached["received_monotonic"], 1)
+        trader.tr_position_book_prices.clear()
+
+    def test_tr_position_prefers_fresh_depth5_best_bid_without_rest_fallback(self):
+        import time
+        old = trader.tr_position_book_prices.get("ACTTRY")
+        trader.tr_position_book_prices["ACTTRY"] = {
+            "bid": 12.30, "ask": 12.35, "price": 12.30,
+            "updated_at": trader.now(), "received_monotonic": time.monotonic(),
+        }
+        try:
+            with patch.object(trader, "get_binance_tr_symbol_price",
+                              side_effect=AssertionError("REST fallback must not run")):
+                price, updated_at, source = trader.current_price_mark("ACTTRY", "tr")
+            self.assertEqual(price, 12.30)
+            self.assertTrue(updated_at)
+            self.assertIn("en iyi alış", source)
+        finally:
+            if old is None:
+                trader.tr_position_book_prices.pop("ACTTRY", None)
+            else:
+                trader.tr_position_book_prices["ACTTRY"] = old
+
     def test_position_5m_crash_guard_skips_rate_limited_candles_without_raising(self):
         with patch.object(trader, "get_binance_tr_klines",
                           side_effect=trader.requests.exceptions.HTTPError("429 Too Many Requests")):
