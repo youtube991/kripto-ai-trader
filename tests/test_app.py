@@ -73,6 +73,19 @@ class AppSmokeTests(unittest.TestCase):
         self.assertTrue(trader.tr_ws_klines[("BTCTRY","15m")][0]["closed"])
         self.assertEqual(trader.tr_ws_klines[("BTCTRY","15m")][0]["row"][4], "104")
 
+    def test_binance_tr_kline_symbols_are_ranked_by_live_24h_quote_volume(self):
+        trader.tr_ws_prices.clear()
+        trader.update_tr_websocket_prices([
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"AAA_TRY","c":"10","q":"100"},
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"BTC_TRY","c":"20","q":"9000"},
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"ETH_TRY","c":"30","q":"5000"},
+        ])
+        markets = [{"symbol":"AAA_TRY"},{"symbol":"BTC_TRY"},{"symbol":"ETH_TRY"}]
+        selected = trader.rank_tr_symbols_by_volume(markets, trader.tr_ws_prices, 3)
+        self.assertEqual(selected, ["btctry", "ethtry", "aatry"] if False else ["btctry", "ethtry", "aaatry"])
+        trader.tr_ws_prices.clear()
+
+
     def test_binance_tr_ws_candle_warmup_does_not_hit_blocked_rest_api(self):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
