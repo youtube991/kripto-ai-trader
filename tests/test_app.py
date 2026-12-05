@@ -314,16 +314,19 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(trader.okx_symbol_to_binance("INVALID"), "")
 
     def test_global_klines_fall_back_to_okx_after_binance_block(self):
+        now_ms = int(__import__("time").time() * 1000)
         rows = [
-            ["2000", "2", "3", "1", "2.5", "20", "0", "0", "1"],
-            ["1000", "1", "2", "0.5", "1.5", "10", "0", "0", "1"],
+            [str(now_ms - 900000), "2", "3", "1", "2.5", "20", "0", "0", "1"],
+            [str(now_ms - 1800000), "1", "2", "0.5", "1.5", "10", "0", "0", "1"],
         ]
         with patch.object(trader, "public_get", side_effect=RuntimeError("Binance 418")), \
              patch.object(trader, "okx_public_get", return_value=rows):
             result = trader.get_klines("BTCUSDT", "15m", 2)
-        self.assertEqual(result[0][0], 1000)
-        self.assertEqual(result[1][0], 2000)
+        self.assertEqual(result[0][0], now_ms - 1800000)
+        self.assertEqual(result[1][0], now_ms - 900000)
         self.assertEqual(result[1][4], "2.5")
+        self.assertTrue(result[0][6])
+        self.assertTrue(result[1][6])
 
     def test_global_ticker_falls_back_to_okx_after_binance_block(self):
         trader.ticker_24h_cache.update({"ts": 0.0, "data": []})
@@ -352,8 +355,10 @@ class AppSmokeTests(unittest.TestCase):
         markets = [{"symbol":s,"baseAsset":s[:-3],"quoteAsset":"TRY"} for s in
                    ("BTCTRY","USDTTRY","ETHTRY","XRPTRY")]
         with patch.object(trader, "get_binance_tr_symbols", return_value=markets), \
+             patch.object(trader, "backfill_tr_candles_once") as backfill, \
              patch.object(trader, "get_binance_tr_klines", side_effect=RuntimeError("warmup")) as klines:
             trader.scan_binance_tr_market()
+        backfill.assert_called_once_with(["ETHTRY", "USDTTRY", "XRPTRY"])
         self.assertEqual([call.args[0] for call in klines.call_args_list],
                          ["USDTTRY","ETHTRY","XRPTRY"])
         trader.tr_ws_kline_symbols = set()
@@ -447,6 +452,66 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(payload["count"], 1)
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = set()
+
+
+    def test_market_kline_normalization_sorts_deduplicates_and_rejects_bad_rows(self):
+        now_ms = int(__import__("time").time() * 1000)
+        rows = [
+            [now_ms - 900000, "10", "12", "9", "11", "100", "1", "0", "1"],
+            [now_ms - 1800000, "9", "11", "8", "10", "90", "1", "0", "1"],
+            [now_ms - 900000, "10", "12", "9", "11", "100", "1", "0", "1"],
+            [now_ms - 900000, "10", "8", "9", "11", "100", "1", "0", "1"],
+            ["bad", "1", "2", "1", "2", "3", "1", "0", "1"],
+        ]
+        result = trader.normalize_market_klines(rows, "OKX", "15m")
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0][0], now_ms - 1800000)
+        self.assertEqual(result[1][0], now_ms - 900000)
+        self.assertTrue(all(row[6] is True for row in result))
+
+    def test_market_kline_normalization_rejects_stale_history(self):
+        stale = int(__import__("time").time() * 1000) - 4 * 900000
+        with self.assertRaisesRegex(RuntimeError, "güncel değil"):
+            trader.normalize_market_klines(
+                [[stale, "10", "11", "9", "10", "100", "1", "0", "1"]],
+                "OKX", "15m"
+            )
+
+    def test_completed_market_klines_uses_confirmed_flag(self):
+        candles = [
+            [1, "10", "11", "9", "10", "100", True],
+            [2, "10", "11", "9", "10", "100", False],
+        ]
+        self.assertEqual(trader.completed_market_klines(candles), [candles[0]])
+
+    def test_tr_backfill_can_retry_after_retry_after_cooldown(self):
+        trader.tr_ws_klines.clear()
+        trader.tr_backfill_attempted.clear()
+        trader.tr_api_backoff_until = 0
+        trader.tr_api_last_call = 0
+        limited = Mock(status_code=418)
+        limited.headers = {"Retry-After": "60"}
+        success_rows = [
+            [int(__import__("time").time() * 1000) - (65-i)*900000,
+             "100", "105", "99", "103", "250"] for i in range(65)
+        ]
+        success = Mock(status_code=200)
+        success.headers = {}
+        success.json.return_value = success_rows
+        success.raise_for_status.return_value = None
+        with patch.object(trader.requests, "get", side_effect=[limited, success]) as request, \
+             patch.object(trader, "persist_tr_candle"), \
+             patch.object(trader.time, "sleep"):
+            trader.backfill_tr_candles_once(["BTCTRY"])
+            self.assertNotIn("BTCTRY", trader.tr_backfill_attempted)
+            trader.backfill_tr_candles_once(["BTCTRY"])
+            request.assert_called_once()
+            trader.tr_api_backoff_until = 0
+            trader.backfill_tr_candles_once(["BTCTRY"])
+            self.assertEqual(request.call_count, 2)
+        trader.tr_ws_klines.clear()
+        trader.tr_backfill_attempted.clear()
+        trader.tr_api_backoff_until = 0
 
 if __name__ == "__main__":
     unittest.main()
