@@ -86,7 +86,10 @@
    const data=await response.json();
    render(data.opportunity_signals||[]);
    const count=(data.opportunity_signals||[]).length;
-   status.textContent=count+" aday · "+(data.last_fast_scan?"Son analiz: "+data.last_fast_scan:"Analiz bekleniyor")+" · "+(data.opportunity_ai_status||"");
+   const feed=data.global_websocket_connected
+    ? "Global akış "+(data.global_websocket_symbols_cached||0)+" parite · "+(data.global_websocket_message_age_seconds==null?"veri bekleniyor":data.global_websocket_message_age_seconds+" sn önce")
+    : "Global WebSocket bağlantısı bekleniyor";
+   status.textContent=count+" aday · "+feed+" · "+(data.last_fast_scan?"Son analiz: "+data.last_fast_scan:"Analiz bekleniyor")+" · "+(data.opportunity_ai_status||"");
    status.className=count?"good":"muted";
   }catch(error){status.textContent="Fırsat motoru verisi alınamadı: "+error.message;status.className="bad";}
  }
