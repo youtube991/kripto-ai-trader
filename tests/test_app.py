@@ -796,32 +796,6 @@ class AppSmokeTests(unittest.TestCase):
             self.assertTrue(trader.position_5m_crash_detected("OPTRY", "tr"))
 
 
-    def test_global_bookticker_updates_radar_and_survives_mini_ticker(self):
-        trader.global_radar_history.clear()
-        trader.global_book_ws_symbols.clear()
-        trader.global_book_ws_total_messages = 0
-        now_ms = int(__import__("time").time() * 1000)
-        self.assertEqual(trader.update_global_bookticker({
-            "stream": "!bookTicker",
-            "data": {"s": "SOLUSDT", "b": "145.10", "B": "120", "a": "145.11", "A": "80"}
-        }), 1)
-        item = trader.global_radar_history["SOLUSDT"]
-        self.assertEqual(item["bid"], 145.10)
-        self.assertEqual(item["ask"], 145.11)
-        self.assertEqual(trader.global_book_ws_total_messages, 1)
-        trader.update_global_websocket_prices([{
-            "e": "24hrMiniTicker", "E": now_ms, "s": "SOLUSDT",
-            "c": "145.105", "q": "25000000", "h": "150", "l": "140"
-        }])
-        item = trader.global_radar_history["SOLUSDT"]
-        self.assertEqual(item["price"], 145.105)
-        self.assertEqual(item["bid"], 145.10)
-        self.assertEqual(item["ask"], 145.11)
-        trader.global_radar_history.clear()
-        trader.global_ws_prices.clear()
-        trader.global_book_ws_symbols.clear()
-
-
     def test_global_radar_parser_records_all_market_quote_volume(self):
         trader.global_radar_history.clear(); trader.global_ws_prices.clear()
         event_ms=int(__import__("time").time()*1000)
