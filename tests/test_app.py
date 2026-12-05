@@ -123,6 +123,47 @@ class AppSmokeTests(unittest.TestCase):
 
 
 
+    def test_global_websocket_prices_are_parsed_and_timestamped(self):
+        trader.global_ws_prices.clear()
+        trader.global_ws_total_messages = 0
+        trader.global_ws_last_message_at = None
+        trader.global_ws_last_event_at = None
+        count = trader.update_global_websocket_prices([
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"BFUSDUSDT","c":"1.0001"},
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"BTCUSDT","c":"65000"}
+        ])
+        self.assertEqual(count, 2)
+        self.assertEqual(trader.global_ws_total_messages, 1)
+        self.assertEqual(trader.global_ws_prices["BFUSDUSDT"]["price"], 1.0001)
+        self.assertEqual(trader.global_ws_last_event_at, "2023-11-14T22:13:20+00:00")
+
+    def test_global_websocket_snapshot_excludes_individually_stale_symbols(self):
+        trader.global_ws_prices.clear()
+        trader.update_global_websocket_prices([
+            {"e":"24hrMiniTicker","E":int(__import__("time").time()*1000),"s":"ETHUSDT","c":"3000"}
+        ])
+        trader.global_ws_prices["BTCUSDT"] = {
+            "price":65000.0, "updated_at":"2023-11-14T22:13:20+00:00",
+            "received_monotonic":__import__("time").monotonic()-20
+        }
+        prices = trader.get_all_spot_prices(max_age=1)
+        self.assertIn("ETHUSDT", prices)
+        self.assertNotIn("BTCUSDT", prices)
+        trader.global_ws_prices.clear()
+        trader.price_cache.update({"ticker_ts":0.0,"ticker_prices":{},"ticker_updated_at":None})
+
+    def test_global_price_snapshot_prefers_fresh_websocket(self):
+        trader.global_ws_prices.clear()
+        trader.update_global_websocket_prices([
+            {"e":"24hrMiniTicker","E":int(__import__("time").time()*1000),"s":"BFUSDUSDT","c":"1.0002"}
+        ])
+        with patch.object(trader, "public_get", side_effect=AssertionError("REST must not be called")):
+            prices = trader.get_all_spot_prices(max_age=1)
+        self.assertEqual(prices["BFUSDUSDT"], 1.0002)
+        self.assertEqual(trader.price_cache["ticker_source"], "Binance Global WebSocket")
+        trader.global_ws_prices.clear()
+        trader.price_cache.update({"ticker_ts":0.0,"ticker_prices":{},"ticker_updated_at":None})
+
     def test_binance_tr_websocket_prices_are_parsed_and_timestamped(self):
         trader.tr_ws_prices.clear()
         trader.update_tr_websocket_prices([{"e":"24hrMiniTicker","E":1700000000000,"s":"BTC_TRY","c":"2500000"}])
@@ -137,6 +178,40 @@ class AppSmokeTests(unittest.TestCase):
         with patch.object(trader, "get_binance_tr_klines", side_effect=AssertionError("REST must not be called")):
             self.assertEqual(trader.current_price("ETHTRY", "tr"), 123456.0)
         trader.tr_ws_prices.clear()
+
+    def test_websocket_status_counts_only_valid_market_messages(self):
+        trader.tr_ws_prices.clear()
+        trader.tr_ws_total_messages = 0
+        trader.tr_ws_last_message_at = None
+        trader.tr_ws_last_event_at = None
+        trader.tr_ws_last_message_symbol_count = 0
+        self.assertEqual(trader.update_tr_websocket_prices([{"e":"24hrMiniTicker","s":"BAD","c":"0"}]), 0)
+        self.assertIsNone(trader.tr_ws_last_message_at)
+        self.assertEqual(trader.update_tr_websocket_prices([
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"BTC_TRY","c":"2500000"},
+            {"e":"24hrMiniTicker","E":1700000000000,"s":"ETH_TRY","c":"100000"}
+        ]), 2)
+        self.assertEqual(trader.tr_ws_total_messages, 1)
+        self.assertEqual(trader.tr_ws_last_message_symbol_count, 2)
+        self.assertEqual(trader.tr_ws_last_event_at, "2023-11-14T22:13:20+00:00")
+
+    def test_positions_never_report_entry_as_live_price_when_mark_missing(self):
+        fake_trade = {
+            "symbol":"BFUSDUSDT", "exchange":"global", "quote_asset":"USDT",
+            "entry":1.001, "amount":10, "stop":0.98, "trailing_stop":None,
+            "high_water":1.001, "mode":"paper", "entry_fee":0.01
+        }
+        trader.position_price_cache.clear()
+        with patch.object(trader, "open_positions", return_value=[fake_trade]):
+            response = trader.app.test_client().get(
+                "/api/positions",
+                headers={"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()},
+            )
+        self.assertEqual(response.status_code, 200)
+        item = response.get_json()[0]
+        self.assertTrue(item["price_stale"])
+        self.assertIsNone(item["current_price"])
+        self.assertIsNone(item["unrealized_pnl"])
 
     def test_okx_symbol_normalization(self):
         self.assertEqual(trader.okx_symbol_to_binance("BTC-USDT"), "BTCUSDT")
