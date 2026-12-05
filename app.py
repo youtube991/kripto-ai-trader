@@ -759,11 +759,13 @@ def update_tr_position_book_prices(message):
     global tr_position_book_last_message_at
     try:
         payload = json.loads(message) if isinstance(message, str) else message
+        stream_name = payload.get("stream", "") if isinstance(payload, dict) else ""
         if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
             payload = payload["data"]
         if not isinstance(payload, dict):
             return 0
-        symbol = str(payload.get("s") or "").replace("_", "").upper()
+        stream_symbol = str(stream_name).split("@", 1)[0]
+        symbol = str(payload.get("s") or stream_symbol).replace("_", "").upper()
         bids, asks = payload.get("bids") or [], payload.get("asks") or []
         if not symbol or not bids or not asks:
             return 0
@@ -791,8 +793,8 @@ def tr_position_book_manager_worker():
     while True:
         try:
             symbols = {
-                str(row.get("symbol") or "").replace("_", "").upper()
-                for row in open_positions() if (row.get("exchange") or "global") == "tr"
+                str(row["symbol"] or "").replace("_", "").upper()
+                for row in open_positions() if (row["exchange"] or "global") == "tr"
             }
             symbols.discard("")
             with tr_position_book_lock:
