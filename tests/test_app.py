@@ -57,8 +57,8 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_kline_total_messages = 0
         open_msg = {
             "stream":"btctry@kline_15m",
-            "data":{"e":"kline","E":1700000000000,"s":"BTCTRY",
-                    "k":{"t":1700000000000,"s":"BTCTRY","i":"15m",
+            "data":{"e":"kline","E":int(__import__("time").time() * 1000),"s":"BTCTRY",
+                    "k":{"t":int(__import__("time").time() * 1000),"s":"BTCTRY","i":"15m",
                          "o":"100","h":"105","l":"99","c":"103","v":"250","x":False}}
         }
         self.assertEqual(trader.update_tr_websocket_klines(open_msg), 1)
@@ -76,9 +76,9 @@ class AppSmokeTests(unittest.TestCase):
     def test_binance_tr_kline_symbols_are_ranked_by_live_24h_quote_volume(self):
         trader.tr_ws_prices.clear()
         trader.update_tr_websocket_prices([
-            {"e":"24hrMiniTicker","E":1700000000000,"s":"AAA_TRY","c":"10","q":"100"},
-            {"e":"24hrMiniTicker","E":1700000000000,"s":"BTC_TRY","c":"20","q":"9000"},
-            {"e":"24hrMiniTicker","E":1700000000000,"s":"ETH_TRY","c":"30","q":"5000"},
+            {"e":"24hrMiniTicker","E":int(__import__("time").time() * 1000),"s":"AAA_TRY","c":"10","q":"100"},
+            {"e":"24hrMiniTicker","E":int(__import__("time").time() * 1000),"s":"BTC_TRY","c":"20","q":"9000"},
+            {"e":"24hrMiniTicker","E":int(__import__("time").time() * 1000),"s":"ETH_TRY","c":"30","q":"5000"},
         ])
         markets = [{"symbol":"AAA_TRY"},{"symbol":"BTC_TRY"},{"symbol":"ETH_TRY"}]
         selected = trader.rank_tr_symbols_by_volume(markets, trader.tr_ws_prices, 3)
@@ -223,14 +223,16 @@ class AppSmokeTests(unittest.TestCase):
         trader.global_ws_total_messages = 0
         trader.global_ws_last_message_at = None
         trader.global_ws_last_event_at = None
+        now_ms = int(__import__("time").time() * 1000)
         count = trader.update_global_websocket_prices([
-            {"e":"24hrMiniTicker","E":1700000000000,"s":"BFUSDUSDT","c":"1.0001"},
-            {"e":"24hrMiniTicker","E":1700000000000,"s":"BTCUSDT","c":"65000"}
+            {"e":"24hrMiniTicker","E":now_ms,"s":"BFUSDUSDT","c":"1.0001"},
+            {"e":"24hrMiniTicker","E":now_ms,"s":"BTCUSDT","c":"65000"}
         ])
         self.assertEqual(count, 2)
         self.assertEqual(trader.global_ws_total_messages, 1)
         self.assertEqual(trader.global_ws_prices["BFUSDUSDT"]["price"], 1.0001)
-        self.assertEqual(trader.global_ws_last_event_at, "2023-11-14T22:13:20+00:00")
+        from datetime import datetime, timezone
+        self.assertEqual(trader.global_ws_last_event_at, datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat())
 
     def test_global_websocket_snapshot_excludes_individually_stale_symbols(self):
         trader.global_ws_prices.clear()
@@ -261,11 +263,13 @@ class AppSmokeTests(unittest.TestCase):
 
     def test_binance_tr_websocket_prices_are_parsed_and_timestamped(self):
         trader.tr_ws_prices.clear()
-        trader.update_tr_websocket_prices([{"e":"24hrMiniTicker","E":1700000000000,"s":"BTC_TRY","c":"2500000"}])
+        now_ms = int(__import__("time").time() * 1000)
+        trader.update_tr_websocket_prices([{"e":"24hrMiniTicker","E":now_ms,"s":"BTC_TRY","c":"2500000"}])
         item = trader.get_tr_websocket_price("BTC_TRY", max_age=15)
         self.assertIsNotNone(item)
         self.assertEqual(item["price"], 2500000.0)
-        self.assertEqual(item["updated_at"], "2023-11-14T22:13:20+00:00")
+        from datetime import datetime, timezone
+        self.assertEqual(item["updated_at"], datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat())
 
     def test_binance_tr_current_price_prefers_fresh_websocket(self):
         trader.tr_ws_prices.clear()
@@ -280,15 +284,17 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_last_message_at = None
         trader.tr_ws_last_event_at = None
         trader.tr_ws_last_message_symbol_count = 0
+        now_ms = int(__import__("time").time() * 1000)
         self.assertEqual(trader.update_tr_websocket_prices([{"e":"24hrMiniTicker","s":"BAD","c":"0"}]), 0)
         self.assertIsNone(trader.tr_ws_last_message_at)
         self.assertEqual(trader.update_tr_websocket_prices([
-            {"e":"24hrMiniTicker","E":1700000000000,"s":"BTC_TRY","c":"2500000"},
-            {"e":"24hrMiniTicker","E":1700000000000,"s":"ETH_TRY","c":"100000"}
+            {"e":"24hrMiniTicker","E":now_ms,"s":"BTC_TRY","c":"2500000"},
+            {"e":"24hrMiniTicker","E":now_ms,"s":"ETH_TRY","c":"100000"}
         ]), 2)
         self.assertEqual(trader.tr_ws_total_messages, 1)
         self.assertEqual(trader.tr_ws_last_message_symbol_count, 2)
-        self.assertEqual(trader.tr_ws_last_event_at, "2023-11-14T22:13:20+00:00")
+        from datetime import datetime, timezone
+        self.assertEqual(trader.tr_ws_last_event_at, datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat())
 
     def test_positions_never_report_entry_as_live_price_when_mark_missing(self):
         fake_trade = {
@@ -373,7 +379,7 @@ class AppSmokeTests(unittest.TestCase):
             open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
             close REAL NOT NULL, volume REAL NOT NULL, closed INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY(symbol, interval, open_time))""")
-        candle = {"row":[1700000000000,"100","105","99","103","250"],"closed":True}
+        candle = {"row":[int(__import__("time").time() * 1000),"100","105","99","103","250"],"closed":True}
         with patch.object(trader, "db", return_value=connection):
             trader.persist_tr_candle("BTCTRY", "15m", candle)
             trader.tr_ws_klines.clear()
@@ -389,7 +395,7 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_backfill_attempted.clear()
         trader.tr_api_backoff_until = 0
         trader.tr_api_last_call = 0
-        rows = [[1700000000000+i*900000,"100","105","99","103","250"] for i in range(65)]
+        rows = [[int(__import__("time").time() * 1000)+i*900000,"100","105","99","103","250"] for i in range(65)]
         response = type("Response", (), {
             "status_code":200, "headers":{},
             "json":lambda self: rows,
@@ -410,9 +416,9 @@ class AppSmokeTests(unittest.TestCase):
     def test_tr_websocket_persists_only_closed_candles(self):
         trader.tr_ws_klines.clear()
         with patch.object(trader, "persist_tr_candle") as persist:
-            open_message = {"e":"kline","s":"BTCTRY","k":{"i":"15m","t":1700000000000,
+            open_message = {"e":"kline","s":"BTCTRY","k":{"i":"15m","t":int(__import__("time").time() * 1000),
                 "o":"100","h":"105","l":"99","c":"103","v":"250","x":False}}
-            close_message = {"e":"kline","s":"BTCTRY","k":{"i":"15m","t":1700000000000,
+            close_message = {"e":"kline","s":"BTCTRY","k":{"i":"15m","t":int(__import__("time").time() * 1000),
                 "o":"100","h":"106","l":"99","c":"104","v":"300","x":True}}
             self.assertEqual(trader.update_tr_websocket_klines(open_message), 1)
             persist.assert_not_called()
@@ -421,7 +427,7 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines.clear()
 
     def test_historical_chart_endpoint_returns_exchange_specific_candles(self):
-        sample = [[1700000000000, "100", "105", "99", "103", "250"]]
+        sample = [[int(__import__("time").time() * 1000), "100", "105", "99", "103", "250"]]
         with patch.object(trader, "get_klines", return_value=sample), \
              patch.dict(trader.market_data_sources, {"BTCUSDT": "Binance Global"}):
             response = trader.app.test_client().get(
@@ -439,7 +445,7 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
         trader.tr_ws_kline_symbol_last_message_monotonic["BTCTRY"] = trader.tr_ws_kline_last_message_monotonic
         trader.tr_ws_klines[("BTCTRY", "15m")] = [
-            {"row": [1700000000000, "100", "105", "99", "103", "250"], "closed": True}
+            {"row": [int(__import__("time").time() * 1000), "100", "105", "99", "103", "250"], "closed": True}
         ]
         with patch.object(trader, "get_binance_tr_klines", side_effect=AssertionError("REST must not be called")):
             response = trader.app.test_client().get(
@@ -540,6 +546,19 @@ class AppSmokeTests(unittest.TestCase):
         self.assertIn("okx_api_cooldown_active", payload)
         self.assertIn("global_candle_data_sources", payload)
         trader.tr_ws_kline_symbols = set()
+
+
+    def test_stale_websocket_market_events_are_ignored(self):
+        trader.global_ws_prices.clear()
+        trader.tr_ws_prices.clear()
+        self.assertEqual(trader.update_global_websocket_prices([
+            {"e":"24hrMiniTicker","E":1,"s":"BTCUSDT","c":"65000"}
+        ]), 0)
+        self.assertEqual(trader.update_tr_websocket_prices([
+            {"e":"24hrMiniTicker","E":1,"s":"BTC_TRY","c":"2500000"}
+        ]), 0)
+        self.assertNotIn("BTCUSDT", trader.global_ws_prices)
+        self.assertNotIn("BTCTRY", trader.tr_ws_prices)
 
 if __name__ == "__main__":
     unittest.main()
