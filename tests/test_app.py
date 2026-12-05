@@ -103,22 +103,30 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(selected, ["freshtry"])
 
 
-    def test_binance_tr_ws_candle_warmup_does_not_hit_blocked_rest_api(self):
+    def test_binance_tr_ws_warmup_falls_back_to_direct_rest_and_rejects_short_history(self):
+        import time
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY"}
-        trader.tr_ws_kline_last_message_monotonic = __import__("time").monotonic()
+        trader.tr_ws_kline_last_message_monotonic = time.monotonic()
         trader.tr_ws_kline_symbol_last_message_monotonic["BTCTRY"] = trader.tr_ws_kline_last_message_monotonic
         trader.tr_klines_cache.clear()
-        for i in range(20):
-            trader.tr_ws_klines[("BTCTRY","15m")] = [
-                {"row":[i*900000,"100","101","99","100","10"],"closed":True}
-                for i in range(20)
-            ]
-        with patch.object(trader.requests, "get", side_effect=AssertionError("REST must not be called")):
+        trader.tr_api_last_call = 0.0
+        trader.tr_api_backoff_until = 0.0
+        current_open = (int(time.time() * 1000) // 900000) * 900000
+        payload = [
+            [current_open - (20-i)*900000, "100", "101", "99", "100", "10"]
+            for i in range(20)
+        ]
+        response = Mock(status_code=200)
+        response.json.return_value = payload
+        with patch.object(trader, "get_tr_collector_klines", return_value=None), \
+             patch.object(trader.requests, "get", return_value=response) as mocked:
             with self.assertRaisesRegex(RuntimeError, "20/60"):
                 trader.get_binance_tr_klines("BTCTRY","15m",120)
+        mocked.assert_called_once()
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = set()
+        trader.tr_ws_kline_symbol_last_message_monotonic = {}
 
     def test_binance_tr_ws_candles_replace_current_bar_and_serve_after_warmup(self):
         trader.tr_ws_klines.clear()
@@ -139,17 +147,29 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = set()
 
-    def test_tr_kline_freshness_is_checked_per_symbol(self):
+    def test_tr_stale_ws_symbol_uses_direct_rest_fallback(self):
         import time
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = {"BTCTRY", "ETHTRY"}
-        trader.tr_ws_kline_symbol_last_message_monotonic = {"BTCTRY": time.monotonic()-120, "ETHTRY": time.monotonic()}
-        trader.tr_ws_klines[("BTCTRY","15m")] = [
-            {"row":[i*900000,"100","101","99","100","10"],"closed":True} for i in range(60)
+        trader.tr_ws_kline_symbol_last_message_monotonic = {
+            "BTCTRY": time.monotonic()-120, "ETHTRY": time.monotonic()
+        }
+        trader.tr_klines_cache.clear()
+        trader.tr_api_last_call = 0.0
+        trader.tr_api_backoff_until = 0.0
+        current_open = (int(time.time() * 1000) // 900000) * 900000
+        payload = [
+            [current_open - (60-i)*900000, "100", "101", "99", "100", "10"]
+            for i in range(60)
         ]
-        with patch.object(trader.requests, "get", side_effect=AssertionError("REST must not be called")):
-            with self.assertRaisesRegex(RuntimeError, "akışı güncel değil"):
-                trader.get_binance_tr_klines("BTCTRY","15m",120)
+        response = Mock(status_code=200)
+        response.json.return_value = payload
+        with patch.object(trader, "get_tr_collector_klines", return_value=None), \
+             patch.object(trader.requests, "get", return_value=response) as mocked:
+            result = trader.get_binance_tr_klines("BTCTRY","15m",120)
+        mocked.assert_called_once()
+        self.assertEqual(len(trader.completed_market_klines(result)), 60)
+        self.assertEqual(trader.market_data_sources["BTCTRY"], "Binance TR (direct REST fallback)")
         trader.tr_ws_klines.clear()
         trader.tr_ws_kline_symbols = set()
         trader.tr_ws_kline_symbol_last_message_monotonic = {}
@@ -159,7 +179,11 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_api_last_call = 0.0
         trader.tr_api_backoff_until = 0.0
         current_open = (int(__import__("time").time() * 1000) // 900000) * 900000
-        payload = [[current_open - 300000, "1", "2", "0.5", "1.5", "10"]]
+        # A 15m scanner history must contain at least 60 completed candles.
+        payload = [
+            [current_open - (60-i)*900000, "1", "2", "0.5", "1.5", "10"]
+            for i in range(60)
+        ]
         response = Mock(status_code=200)
         response.json.return_value = payload
         with patch.object(trader.requests, "get", return_value=response) as mocked:

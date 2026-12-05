@@ -1127,11 +1127,26 @@ def get_tr_collector_klines(symbol, interval="15m", limit=120):
 
 
 def get_binance_tr_klines(symbol, interval="15m", limit=120):
-    """Prefer Binance TR's own live kline stream; use REST only when no stream is subscribed."""
+    """Prefer fresh native candles; fall back through the collector to paced direct REST."""
     global tr_api_last_call, tr_api_backoff_until
     market_symbol = str(symbol).replace("_", "").upper()
     cache_key = (market_symbol, interval, int(limit))
     current = time.monotonic()
+
+    def validate_15m_history(candles, source):
+        closed = completed_market_klines(candles)
+        if len(closed) < 60:
+            raise RuntimeError(
+                f"Binance TR {source} mum geçmişi hazırlanıyor: {len(closed)}/60 tamamlanmış 15 dk mum."
+            )
+        interval_ms = INTERVAL_MILLISECONDS["15m"]
+        last_open = int(closed[-1][0])
+        if (time.time() * 1000 - last_open > interval_ms * 2
+                or any(int(b[0]) - int(a[0]) > interval_ms * 2
+                       for a, b in zip(closed[-60:], closed[-59:]))):
+            raise RuntimeError(f"Binance TR {source} mum geçmişinde boşluk var veya son mum eski.")
+        return candles
+
     if interval == "15m":
         with tr_ws_klines_lock:
             subscribed = market_symbol in tr_ws_kline_symbols
@@ -1140,40 +1155,43 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
             last_message_age = time.monotonic() - symbol_last_message if symbol_last_message else None
         if subscribed:
             closed_history = [item for item in history if item.get("closed")]
-            closed_count = len(closed_history)
             stream_fresh = last_message_age is not None and last_message_age <= 60
-            if not stream_fresh or closed_count < 60:
-                try:
-                    collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
-                    if collector_candles:
-                        return collector_candles
-                except Exception as collector_error:
-                    log.warning("Bağımsız Binance TR veri servisi kullanılamadı (%s): %s",
-                                market_symbol, str(collector_error)[:160])
-            if not stream_fresh:
-                raise RuntimeError("Binance TR WebSocket mum akışı güncel değil; eski mumlarla sinyal üretilmedi.")
-            if closed_count < 60:
-                raise RuntimeError(
-                    f"Binance TR canlı mum geçmişi hazırlanıyor: {closed_count}/60 tamamlanmış 15 dk mum."
-                )
-            recent_closed = closed_history[-60:]
-            interval_ms = INTERVAL_MILLISECONDS["15m"]
-            if (time.time() * 1000 - int(recent_closed[-1]["row"][0]) > interval_ms * 2
-                    or any(int(b["row"][0]) - int(a["row"][0]) > interval_ms * 2
-                           for a, b in zip(recent_closed, recent_closed[1:]))):
-                raise RuntimeError("Binance TR geçmiş mumları arasında boşluk var veya son mum eski; sinyal üretilmedi.")
-            return [item["row"] for item in history[-min(120, max(61, int(limit))):]]
-    try:
-        collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
-        if collector_candles:
-            return collector_candles
-    except Exception as collector_error:
-        log.warning("Bağımsız Binance TR veri servisi başarısız (%s): %s",
-                    market_symbol, str(collector_error)[:160])
+            if stream_fresh and len(closed_history) >= 60:
+                recent_closed = closed_history[-60:]
+                interval_ms = INTERVAL_MILLISECONDS["15m"]
+                if (time.time() * 1000 - int(recent_closed[-1]["row"][0]) <= interval_ms * 2
+                        and not any(int(b["row"][0]) - int(a["row"][0]) > interval_ms * 2
+                                    for a, b in zip(recent_closed, recent_closed[1:]))):
+                    return [item["row"] for item in history[-min(120, max(61, int(limit))):]]
+
+            # A stale or warming WebSocket must not block the exchange's direct REST
+            # endpoint. Try the independent collector first, then paced direct REST.
+            try:
+                collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
+                if collector_candles:
+                    return validate_15m_history(collector_candles, "bağımsız servis")
+            except Exception as collector_error:
+                log.warning("Bağımsız Binance TR veri servisi kullanılamadı (%s): %s",
+                            market_symbol, str(collector_error)[:160])
+    else:
+        try:
+            collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
+            if collector_candles:
+                return collector_candles
+        except Exception as collector_error:
+            log.warning("Bağımsız Binance TR veri servisi başarısız (%s): %s",
+                        market_symbol, str(collector_error)[:160])
+
     with tr_klines_cache_lock:
         cached = tr_klines_cache.get(cache_key)
         if cached and current - cached["ts"] < TR_KLINES_CACHE_SECONDS:
-            return cached["data"]
+            if interval != "15m":
+                return cached["data"]
+            try:
+                return validate_15m_history(cached["data"], "önbellek")
+            except RuntimeError:
+                pass
+
     with tr_api_lock:
         wait = tr_api_backoff_until - time.monotonic()
         if wait > 0:
@@ -1206,6 +1224,9 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
     else:
         raise RuntimeError("Binance TR mum verisi beklenmeyen formatta")
     data = normalize_market_klines(data, "Binance TR", interval)
+    if interval == "15m":
+        data = validate_15m_history(data, "doğrudan REST")
+        market_data_sources[market_symbol] = "Binance TR (direct REST fallback)"
     with tr_klines_cache_lock:
         tr_klines_cache[cache_key] = {"ts": time.monotonic(), "data": data}
     return data
