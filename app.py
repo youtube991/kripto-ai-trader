@@ -1764,8 +1764,8 @@ def api_status():
     with tr_ws_klines_lock:
         tr_kline_symbols_snapshot = sorted(tr_ws_kline_symbols)
         tr_kline_closed_counts = {
-            symbol: sum(1 for item in history if item.get("closed"))
-            for (symbol, interval), history in tr_ws_klines.items() if interval == "15m"
+            symbol: sum(1 for item in tr_ws_klines.get((symbol, "15m"), []) if item.get("closed"))
+            for symbol in tr_kline_symbols_snapshot
         }
         tr_kline_last_message_snapshot = tr_ws_kline_last_message_at
         tr_kline_message_age_snapshot = (
@@ -1774,8 +1774,11 @@ def api_status():
         )
         tr_kline_total_messages_snapshot = tr_ws_kline_total_messages
         tr_kline_symbol_ages = {
-            symbol: round(max(0, time.monotonic() - received), 1)
-            for symbol, received in tr_ws_kline_symbol_last_message_monotonic.items()
+            symbol: (
+                round(max(0, time.monotonic() - tr_ws_kline_symbol_last_message_monotonic[symbol]), 1)
+                if symbol in tr_ws_kline_symbol_last_message_monotonic else None
+            )
+            for symbol in tr_kline_symbols_snapshot
         }
         tr_kline_connected_snapshot = tr_ws_kline_connected
     with tr_ws_prices_lock:
@@ -1801,6 +1804,11 @@ def api_status():
                         "tr_scan_error":state["tr_scan_error"],
                         "trade_exchange":setting("trade_exchange", "global"),
                         "tr_api_cooldown_active": time.monotonic() < tr_api_backoff_until,
+                        "tr_api_cooldown_remaining_seconds": round(max(0, tr_api_backoff_until - time.monotonic()), 1),
+                        "okx_api_cooldown_active": time.monotonic() < okx_backoff_until,
+                        "okx_api_cooldown_remaining_seconds": round(max(0, okx_backoff_until - time.monotonic()), 1),
+                        "okx_cached_market_data_snapshots": len(okx_response_cache),
+                        "global_candle_data_sources": dict(sorted(market_data_sources.items())[:30]),
                         "global_websocket_connected": global_ws_connected,
                         "global_websocket_last_message_at": global_message_at,
                         "global_websocket_last_event_at": global_event_at,
