@@ -82,7 +82,7 @@ class AppSmokeTests(unittest.TestCase):
         ])
         markets = [{"symbol":"AAA_TRY"},{"symbol":"BTC_TRY"},{"symbol":"ETH_TRY"}]
         selected = trader.rank_tr_symbols_by_volume(markets, trader.tr_ws_prices, 3)
-        self.assertEqual(selected, ["btctry", "ethtry", "aatry"] if False else ["btctry", "ethtry", "aaatry"])
+        self.assertEqual(selected, ["btctry", "ethtry", "aaatry"])
         trader.tr_ws_prices.clear()
 
 
