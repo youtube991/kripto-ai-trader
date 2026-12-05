@@ -806,6 +806,7 @@ def scan_binance_tr_market():
         # Live position marks are streamed; limit historical REST candle requests.
         selected = markets[:3]
         results = []
+        last_error = None
         for market in selected:
             raw_symbol = str(market["symbol"]).replace("_", "")
             try:
@@ -824,6 +825,7 @@ def scan_binance_tr_market():
                 results.append(item)
                 # API pacing is enforced centrally to avoid request bursts.
             except Exception as exc:
+                last_error = exc
                 log.warning("Binance TR taraması atlandı %s: %s", raw_symbol, exc)
                 response = getattr(exc, "response", None)
                 if (response is not None and response.status_code in (418, 429)) or "hız sınırında" in str(exc).lower():
@@ -836,7 +838,11 @@ def scan_binance_tr_market():
                 state["tr_last_scan"] = now()
                 state["tr_scan_error"] = None
             else:
-                state["tr_scan_error"] = "Binance TR mum verisi alınamadı veya hız sınırı aktif; önceki sonuçlar korunuyor."
+                state["tr_scan_error"] = (
+                    str(last_error)[:180] if last_error and
+                    ("mum geçmişi" in str(last_error).lower() or "mum akışı" in str(last_error).lower())
+                    else "Binance TR mum verisi alınamadı veya hız sınırı aktif; önceki sonuçlar korunuyor."
+                )
         return results
     except Exception as exc:
         with lock:
