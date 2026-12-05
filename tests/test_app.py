@@ -745,9 +745,11 @@ class AppSmokeTests(unittest.TestCase):
         trader.global_radar_history.clear(); trader.global_ws_prices.clear()
         event_ms=int(__import__("time").time()*1000)
         self.assertEqual(trader.update_global_websocket_prices([{
-            "e":"24hrMiniTicker","E":event_ms,"s":"CKBUSDT","c":"0.02","q":"100000"
+            "e":"24hrTicker","E":event_ms,"s":"CKBUSDT","c":"0.02","q":"100000","b":"0.0199","B":"5000","a":"0.0201","A":"2000","h":"0.021","l":"0.018"
         }]),1)
         self.assertEqual(trader.global_radar_history["CKBUSDT"]["last_quote_volume"],100000)
+        self.assertEqual(trader.global_radar_history["CKBUSDT"]["bid"],0.0199)
+        self.assertEqual(trader.global_radar_history["CKBUSDT"]["ask_qty"],2000)
         trader.global_radar_history.clear(); trader.global_ws_prices.clear()
 
     def test_three_stage_radar_keeps_volume_and_momentum_independent(self):
