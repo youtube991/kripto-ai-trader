@@ -170,7 +170,7 @@ class SimulatedOrderEngine:
                 comparable = {k: existing[k] for k in normalized}
                 if comparable != normalized:
                     raise IdempotencyConflict("Aynı client_order_id farklı emir içeriğiyle tekrar kullanılamaz.")
-                return dict(existing)
+                return copy.deepcopy(existing)
 
             order_id = str(uuid.uuid4())
             qty = Decimal(normalized["quantity"])
