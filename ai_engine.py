@@ -29,12 +29,39 @@ def _ema(values, period):
     return result
 
 
+
+def validate_candles(candles, min_rows=55):
+    """Reject malformed OHLCV history before indicators or ML features are calculated."""
+    import math
+    if not isinstance(candles, (list, tuple)) or len(candles) < min_rows:
+        raise ValueError(f"En az {min_rows} kapanmış mum gerekli")
+    previous_timestamp = None
+    validated = []
+    for row in candles:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            raise ValueError("OHLCV mum satırı geçersiz")
+        try:
+            timestamp = int(row[0])
+            open_price, high, low, close, volume = (float(row[i]) for i in range(1, 6))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("OHLCV mumunda sayısal olmayan alan var") from exc
+        values = (open_price, high, low, close, volume)
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("OHLCV mumunda sonlu olmayan değer var")
+        if min(open_price, high, low, close) <= 0 or volume < 0:
+            raise ValueError("OHLCV fiyatı veya hacmi geçersiz")
+        if high < max(open_price, close, low) or low > min(open_price, close, high):
+            raise ValueError("OHLCV mumunun high/low sınırları tutarsız")
+        if previous_timestamp is not None and timestamp <= previous_timestamp:
+            raise ValueError("Mum zamanları artan sırada ve benzersiz olmalı")
+        previous_timestamp = timestamp
+        validated.append(row)
+    return validated
+
 def feature_vector(candles, end_index=None):
     """Create features using candles available at the decision timestamp only."""
     end = len(candles) if end_index is None else min(len(candles), end_index + 1)
-    rows = candles[:end]
-    if len(rows) < 55:
-        raise ValueError("En az 55 kapanmış mum gerekli")
+    rows = validate_candles(candles[:end], min_rows=55)
     closes = [float(row[4]) for row in rows]
     highs = [float(row[2]) for row in rows]
     lows = [float(row[3]) for row in rows]
@@ -47,21 +74,24 @@ def feature_vector(candles, end_index=None):
         return (last / closes[-1-period] - 1.0) * 100.0
 
     gains, losses = [], []
-    for before, after in zip(closes[-15:-1], closes[-14:]):
+    for before, after in zip(closes[:-1], closes[1:]):
         delta = after - before
         gains.append(max(delta, 0.0))
         losses.append(max(-delta, 0.0))
-    avg_gain = sum(gains) / 14.0
-    avg_loss = sum(losses) / 14.0
+    avg_gain = sum(gains[:14]) / 14.0
+    avg_loss = sum(losses[:14]) / 14.0
+    for gain, loss in zip(gains[14:], losses[14:]):
+        avg_gain = (13.0 * avg_gain + gain) / 14.0
+        avg_loss = (13.0 * avg_loss + loss) / 14.0
     rsi = 100.0 if avg_loss == 0 and avg_gain else (50.0 if avg_loss == 0 else 100.0 - 100.0/(1.0 + avg_gain/avg_loss))
 
-    ema9 = _ema(closes[-60:], 9)
-    ema21 = _ema(closes[-60:], 21)
-    ema50 = _ema(closes[-60:], 50)
+    ema9 = _ema(closes, 9)
+    ema21 = _ema(closes, 21)
+    ema50 = _ema(closes, 50)
     fast_series = []
     slow_series = []
-    for i in range(len(closes[-60:])):
-        window = closes[-60:][:i+1]
+    for i in range(len(closes)):
+        window = closes[:i+1]
         fast_series.append(_ema(window, 12))
         slow_series.append(_ema(window, 26))
     macd_values = [a-b for a, b in zip(fast_series, slow_series)]
@@ -88,7 +118,9 @@ def build_training_rows(candle_sets, horizon=4, step=3):
     """Return timestamp-sorted samples; future candles are used only for labels."""
     samples = []
     for symbol, candles in candle_sets:
-        if len(candles) < 100:
+        try:
+            candles = validate_candles(candles, min_rows=100)
+        except ValueError:
             continue
         for index in range(55, len(candles)-horizon, step):
             try:
@@ -100,7 +132,7 @@ def build_training_rows(candle_sets, horizon=4, step=3):
                 forward_return = future/current - 1.0
                 label = 2 if forward_return >= LABEL_THRESHOLDS[1] else (0 if forward_return <= LABEL_THRESHOLDS[0] else 1)
                 timestamp = int(candles[index][0]) if candles[index][0] is not None else index
-                samples.append((timestamp, features, label))
+                samples.append((timestamp, features, label, forward_return, symbol))
             except (ValueError, TypeError, IndexError, ZeroDivisionError):
                 continue
     samples.sort(key=lambda item: item[0])
@@ -134,6 +166,8 @@ def model_status():
         "trained_at": datetime.fromtimestamp(os.path.getmtime(MODEL_PATH), timezone.utc).isoformat() if model else None,
         "llama_configured": bool(os.getenv("OLLAMA_BASE_URL")),
         "llama_model": os.getenv("OLLAMA_MODEL", "llama3.2:3b"),
+        "min_up_confidence": float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60")),
+        "backtest_round_trip_cost_pct": float(os.getenv("AI_ROUND_TRIP_COST_PCT", "0.30")),
         "persistence_note": "Model dosyası bu sunucunun geçici diskinde; yeniden başlatmada kaybolabilir." if model else "Henüz eğitilmiş model yok.",
     }
 
@@ -150,7 +184,12 @@ def predict_market(candles):
             return None
         probs = {LABEL_NAMES[i]: round(float(values[i]), 4) for i in range(3)}
         up, down = probs["UP"], probs["DOWN"]
-        decision = "BUY" if up >= 0.55 and down <= 0.25 else ("AVOID" if down >= 0.55 else "WAIT")
+        confidence = max(float(v) for v in values)
+        min_confidence = float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60"))
+        decision = (
+            "BUY" if up >= min_confidence and up - down >= 0.25 and confidence >= min_confidence
+            else ("AVOID" if down >= 0.60 and down - up >= 0.25 else "WAIT")
+        )
         return {
             "decision": decision,
             "class": LABEL_NAMES[max(range(3), key=lambda i: values[i])],
@@ -164,40 +203,54 @@ def predict_market(candles):
 
 
 def train_model(samples, model_path=None):
-    """Chronological 70/15/15 train/validation/test; never shuffle time-series rows."""
+    """Train chronologically with a one-hour purge; keep the previous model unless holdout passes."""
     global _MODEL, _MODEL_MTIME
-    if len(samples) < 300:
-        raise ValueError("Eğitim için en az 300 etiketli örnek gerekli")
-    split_train = int(len(samples) * 0.70)
-    split_valid = int(len(samples) * 0.85)
-    train, valid, test = samples[:split_train], samples[split_train:split_valid], samples[split_valid:]
-    counts = {label: sum(1 for _, _, y in train if y == label) for label in (0, 1, 2)}
-    if min(counts.values()) < 15:
-        raise ValueError("Eğitim verisinde üç piyasa sınıfı da yeterli sayıda bulunmalı")
+    if len(samples) < 600:
+        raise ValueError("Eğitim için en az 600 etiketli örnek gerekli")
+    ordered = sorted(samples, key=lambda item: item[0])
+    timestamps = sorted(set(int(row[0]) for row in ordered))
+    if len(timestamps) < 20:
+        raise ValueError("Zaman bazlı eğitim/test ayrımı için yeterli farklı mum zamanı yok")
+    train_cut = timestamps[int(len(timestamps) * 0.70)]
+    test_cut = timestamps[int(len(timestamps) * 0.85)]
+    purge_ms = 60 * 60 * 1000
+    train = [row for row in ordered if int(row[0]) < train_cut]
+    valid = [row for row in ordered if train_cut + purge_ms <= int(row[0]) < test_cut]
+    test = [row for row in ordered if int(row[0]) >= test_cut + purge_ms]
+    if min(len(train), len(valid), len(test)) < 60:
+        raise ValueError("Zaman bazlı ayırım sonrası eğitim, doğrulama veya test örneği yetersiz")
+    counts = {label: sum(1 for row in train if int(row[2]) == label) for label in (0, 1, 2)}
+    if min(counts.values()) < 25:
+        raise ValueError("Üç piyasa sınıfının her biri için en az 25 eğitim örneği gerekli")
     try:
         import lightgbm as lgb
+        from ai_evaluation import evaluate_predictions
     except ImportError as exc:
-        raise RuntimeError("LightGBM kurulu değil; requirements kurulumu gerekli") from exc
-
-    x_train = [row[1] for row in train]
-    y_train = [row[2] for row in train]
-    x_valid = [row[1] for row in valid]
-    y_valid = [row[2] for row in valid]
+        raise RuntimeError("LightGBM veya AI değerlendirme modülü kurulu değil") from exc
+    x_train, y_train = [row[1] for row in train], [int(row[2]) for row in train]
+    x_valid, y_valid = [row[1] for row in valid], [int(row[2]) for row in valid]
     x_test = [row[1] for row in test]
-    y_test = [row[2] for row in test]
     train_set = lgb.Dataset(x_train, label=y_train, feature_name=list(FEATURE_NAMES))
     valid_set = lgb.Dataset(x_valid, label=y_valid, reference=train_set, feature_name=list(FEATURE_NAMES))
     model = lgb.train(
-        {"objective":"multiclass", "num_class":3, "metric":"multi_logloss",
-         "learning_rate":0.04, "num_leaves":15, "max_depth":5,
-         "min_data_in_leaf":25, "lambda_l2":2.0, "feature_fraction":0.9,
-         "verbosity":-1, "num_threads":2, "seed":42},
+        {"objective": "multiclass", "num_class": 3, "metric": "multi_logloss",
+         "learning_rate": 0.04, "num_leaves": 15, "max_depth": 5,
+         "min_data_in_leaf": 25, "lambda_l2": 2.0, "feature_fraction": 0.9,
+         "verbosity": -1, "num_threads": 2, "seed": 42},
         train_set, num_boost_round=240, valid_sets=[valid_set],
         callbacks=[lgb.early_stopping(25, verbose=False), lgb.log_evaluation(0)]
     )
     predictions = model.predict(x_test, num_iteration=model.best_iteration)
-    predicted_labels = [max(range(3), key=lambda i: row[i]) for row in predictions]
-    accuracy = sum(1 for actual, predicted in zip(y_test, predicted_labels) if actual == predicted) / max(1, len(y_test))
+    cost_pct = float(os.getenv("AI_ROUND_TRIP_COST_PCT", "0.30"))
+    min_confidence = float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60"))
+    metrics = evaluate_predictions(test, predictions, cost_pct, min_confidence)
+    backtest = metrics["backtest"]
+    if not backtest["qualified"]:
+        raise ValueError(
+            "Model test kapısından geçemedi; mevcut model korundu. "
+            + "Test işlem=" + str(backtest["trades"]) + ", net=" + str(backtest["net_return_pct"]) + "%"
+            + ", PF=" + str(backtest["profit_factor"]) + ", max düşüş=" + str(backtest["max_drawdown_pct"]) + "%"
+        )
     path = model_path or MODEL_PATH
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
@@ -208,13 +261,11 @@ def train_model(samples, model_path=None):
         _MODEL = model
         _MODEL_MTIME = os.path.getmtime(path)
     return {
-        "ready": True, "model": "LightGBM", "samples": len(samples),
+        "ready": True, "model": "LightGBM", "samples": len(ordered),
         "train_samples": len(train), "validation_samples": len(valid), "test_samples": len(test),
-        "test_accuracy": round(accuracy, 4), "class_counts_train": counts,
-        "best_iteration": int(model.best_iteration or 0),
-        "trained_at": datetime.now(timezone.utc).isoformat(),
+        "class_counts_train": counts, "best_iteration": int(model.best_iteration or 0),
+        "trained_at": datetime.now(timezone.utc).isoformat(), **metrics,
     }
-
 
 def ollama_explain(signal, timeout=18):
     """Optional local/private Ollama bridge. No endpoint is called unless configured."""
