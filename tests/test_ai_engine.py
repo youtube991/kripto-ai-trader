@@ -40,13 +40,13 @@ class AIEngineTests(unittest.TestCase):
             ai_engine.feature_vector(duplicated)
 
     def test_training_rows_are_chronologically_sorted(self):
-        candles = make_candles(240)
+        candles = make_candles(320)
         samples = ai_engine.build_training_rows([("TESTUSDT", candles)], horizon=4, step=2)
         self.assertGreater(len(samples), 50)
         timestamps = [row[0] for row in samples]
         self.assertEqual(timestamps, sorted(timestamps))
         self.assertTrue(all(row[2] in (0, 1, 2) for row in samples))
-        self.assertTrue(all(len(row) == 5 and math.isfinite(row[3]) and row[4] == "TESTUSDT" for row in samples))
+        self.assertTrue(all(len(row) == 6 and math.isfinite(row[3]) and row[4] == "TESTUSDT" and set(row[5]) == {"1h", "4h", "8h", "24h"} for row in samples))
 
     def test_predict_market_requires_clear_up_probability_margin(self):
         class FakeModel:
