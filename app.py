@@ -6,6 +6,7 @@ from flask import Flask, jsonify, request, render_template, redirect, url_for, s
 import requests
 import ai_engine
 import opportunity_engine
+import simulated_order_engine
 
 try:
     import websocket
@@ -2683,6 +2684,74 @@ def binance_tr_account_readonly():
         return jsonify({"ok": False, "message": "Binance TR bağlantısı doğrulanamadı. API anahtarını ve okuma iznini kontrol edin."}), 502
 
 
+@app.post("/api/test-orders/simulate")
+def simulate_test_order():
+    """Create an in-memory simulated order only; this route cannot call an exchange."""
+    try:
+        filters = json.loads(request.form.get("filters", "{}"))
+        order = simulated_order_engine.engine.submit(
+            client_order_id=request.form.get("client_order_id", ""),
+            symbol=request.form.get("symbol", ""),
+            side=request.form.get("side", ""),
+            quantity=request.form.get("quantity", ""),
+            price=request.form.get("price", ""),
+            filters=filters,
+            fill_ratio=request.form.get("fill_ratio", "1"),
+        )
+        return jsonify({"ok": True, "order": order,
+                        "message": "Yalnızca bellek içi simülasyon; borsaya istek gönderilmedi."})
+    except simulated_order_engine.IdempotencyConflict as exc:
+        return jsonify({"ok": False, "message": str(exc), "simulated": True}), 409
+    except (simulated_order_engine.OrderValidationError, TypeError, json.JSONDecodeError) as exc:
+        return jsonify({"ok": False, "message": str(exc), "simulated": True}), 400
+
+
+@app.get("/api/test-orders/<order_id>")
+def get_test_order(order_id):
+    order = simulated_order_engine.engine.get(order_id)
+    if not order:
+        return jsonify({"ok": False, "message": "Simülasyon emri bulunamadı."}), 404
+    return jsonify({"ok": True, "order": order, "simulated": True})
+
+
+@app.post("/api/test-orders/<order_id>/cancel")
+def cancel_test_order(order_id):
+    try:
+        order = simulated_order_engine.engine.cancel(order_id)
+        return jsonify({"ok": True, "order": order,
+                        "message": "Simülasyon emri iptal edildi; borsaya istek gönderilmedi."})
+    except simulated_order_engine.OrderValidationError as exc:
+        return jsonify({"ok": False, "message": str(exc), "simulated": True}), 409
+
+
+
+@app.post("/api/test-orders/<order_id>/fills")
+def add_test_order_fill(order_id):
+    """Append one idempotent simulated fill; never contacts an exchange."""
+    try:
+        fill = simulated_order_engine.engine.apply_fill(
+            order_id, request.form.get("fill_id", ""),
+            request.form.get("quantity", ""), request.form.get("price", ""),
+        )
+        return jsonify({"ok": True, "order": fill, "simulated": True,
+                        "message": "Simülasyon gerçekleşmesi kaydedildi; borsaya istek gönderilmedi."})
+    except simulated_order_engine.IdempotencyConflict as exc:
+        return jsonify({"ok": False, "message": str(exc), "simulated": True}), 409
+    except simulated_order_engine.OrderValidationError as exc:
+        return jsonify({"ok": False, "message": str(exc), "simulated": True}), 400
+
+
+@app.post("/api/test-orders/<order_id>/reconcile")
+def reconcile_test_order(order_id):
+    """Compare supplied fill snapshot with local simulated fills; no exchange API."""
+    try:
+        observed = json.loads(request.form.get("fills", "[]"))
+        report = simulated_order_engine.engine.reconcile_fills(order_id, observed)
+        return jsonify({"ok": True, "reconciliation": report, "simulated": True})
+    except (simulated_order_engine.OrderValidationError, TypeError, json.JSONDecodeError) as exc:
+        return jsonify({"ok": False, "message": str(exc), "simulated": True}), 400
+
+
 @app.get("/manifest.webmanifest")
 def pwa_manifest():
     return jsonify({
@@ -2720,6 +2789,29 @@ def health():
         return jsonify({"ok":False,"service":"Kripto AI Trader","database":"error"}),503
 
 init_db()
+
+# Reuse the existing settings key/value table: no database schema changes.
+# The ledger is restored on startup and committed after every state transition.
+def _load_simulated_order_state():
+    raw = setting("simulated_order_ledger_v1", "{}")
+    try:
+        state = json.loads(raw)
+        if not isinstance(state, dict):
+            raise ValueError("ledger root must be an object")
+        return state
+    except (TypeError, ValueError, json.JSONDecodeError):
+        log.exception("Simulated order ledger is corrupt; refusing to overwrite it.")
+        raise
+
+
+def _save_simulated_order_state(state):
+    set_setting("simulated_order_ledger_v1", json.dumps(state, separators=(",", ":")))
+
+
+simulated_order_engine.engine.configure_persistence(
+    _load_simulated_order_state, _save_simulated_order_state
+)
+
 if __name__ == "__main__":
     ensure_worker()
     app.run(host="0.0.0.0",port=int(os.getenv("PORT","5000")))

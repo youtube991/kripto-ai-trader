@@ -57,3 +57,18 @@ python -m unittest discover -s tests -v
 - Global değişkenler: `BINANCE_API_KEY`, `BINANCE_API_SECRET`. TR değişkenleri: `BINANCE_TR_API_KEY`, `BINANCE_TR_API_SECRET`, `BINANCE_TR_READ_ONLY_CONFIRMED`.
 - Gerçek emir ve para çekme işlevleri uygulamada kapalıdır. Hesap bağlantı testi yalnızca bakiye okur.
 - IP allowlist için Render servisinin çıkış IP adreslerini Render Dashboard'dan doğrula; sabit çıkış IP'si yoksa tahminî IP ekleme.
+
+
+## Emir motoru — yalnızca simülasyon
+
+- `simulated_order_engine.py` yalnızca bellek içinde çalışan test motorudur; CCXT veya Binance istemcisi kullanmaz ve borsaya emir isteği gönderemez.
+- `POST /api/test-orders/simulate` form alanları: `client_order_id`, `symbol`, `side` (BUY/SELL), `quantity`, `price`, `filters` (JSON: minQty, maxQty, stepSize, tickSize, minNotional) ve isteğe bağlı `fill_ratio` (0–1).
+- `GET /api/test-orders/<order_id>` simülasyon emrinin durumunu getirir.
+- `POST /api/test-orders/<order_id>/cancel` yalnızca simülasyon emrini iptal eder.
+- Tekrarlanan `client_order_id` aynı emri döndürür; aynı kimliğin farklı emir içeriğiyle kullanılması reddedilir. Kısmi gerçekleşme ve kalan miktar korunur.
+- Emirler ve idempotency anahtarları mevcut settings key/value tablosunda simulated_order_ledger_v1 kaydı olarak saklanır; yeni tablo veya şema değişikliği yapılmaz. Servis yeniden başladığında emir defteri geri yüklenir. Durum değişiklikleri aynı süreçte kilitlenir; veritabanı yazımı başarısız olursa bellek değişikliği geri alınır. Mevcut Docker yapılandırması tek Gunicorn worker ve dört thread kullanır. Bu JSON defteri çoklu worker/çoklu servis instance ölçeklemesi için tasarlanmamıştır; böyle bir ölçekleme öncesinde veritabanı seviyesinde atomik kilitli kayıt katmanı gerekir.
+- POST /api/test-orders/<order_id>/fills ayrı gerçekleşme kayıtlarını ekler; fill_id tekrarları idempotenttir, miktar stepSize ve fiyat tickSize katı olarak doğrulanır, ağırlıklı ortalama gerçekleşme fiyatı hesaplanır. Kalıcı defter yüklenirken emir, gerçekleşme toplamları ve idempotency eşleşmeleri doğrulanır.
+- POST /api/test-orders/<order_id>/reconcile gönderilen gerçekleşme listesiyle yerel simülasyon defterini karşılaştırır; eksik, beklenmeyen veya değişmiş gerçekleşmeleri raporlar. Bu uç nokta borsaya bağlanmaz ve gerçek hesap mutabakatı değildir.
+- Gerçek Binance hesap mutabakatı için güvenli salt-okunur API bağlantısı ve gerçek borsa gerçekleşme kayıtları gerekir. Binance bağlantısı ertelendiği için bu işlem kapalıdır.
+- Gerçek emir gönderimi ve gerçek emir iptali kapalıdır.
+- Test: `python -m unittest discover -s tests -v`.
