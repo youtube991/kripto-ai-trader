@@ -71,7 +71,8 @@ def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_con
         if timestamp < next_available_by_symbol.get(symbol, 0):
             continue
         up, down = float(probabilities[2]), float(probabilities[0])
-        if (not math.isfinite(up) or not math.isfinite(down) or not math.isfinite(float(probabilities[1]))\n                or up < min_confidence or up - max(down, float(probabilities[1])) < min_up_margin):
+        if (not math.isfinite(up) or not math.isfinite(down) or not math.isfinite(float(probabilities[1]))
+                or up < min_confidence or up - max(down, float(probabilities[1])) < min_up_margin):
             continue
         net = float(sample[3]) * 100.0 - float(round_trip_cost_pct)
         if not math.isfinite(net):
