@@ -1393,13 +1393,13 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
             except Exception as collector_error:
                 log.warning("Bağımsız Binance TR veri servisi kullanılamadı (%s): %s",
                             market_symbol, str(collector_error)[:160])
-                try:
-                    reference_candles = get_btcturk_reference_klines(market_symbol, interval, limit)
-                    if reference_candles:
-                        return validate_15m_history(reference_candles, "BtcTurk referans")
-                except Exception as reference_error:
-                    log.warning("BtcTurk referans mumları kullanılamadı (%s): %s",
-                                market_symbol, str(reference_error)[:160])
+            try:
+                reference_candles = get_btcturk_reference_klines(market_symbol, interval, limit)
+                if reference_candles:
+                    return validate_15m_history(reference_candles, "BtcTurk referans")
+            except Exception as reference_error:
+                log.warning("BtcTurk referans mumları kullanılamadı (%s): %s",
+                            market_symbol, str(reference_error)[:160])
     else:
         try:
             collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
