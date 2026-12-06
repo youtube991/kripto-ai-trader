@@ -27,6 +27,19 @@ class AIEvaluationTests(unittest.TestCase):
         self.assertLess(result["backtest"]["net_return_pct"], 0)
         self.assertFalse(result["backtest"]["qualified"])
 
+    def test_evaluation_reports_baseline_precision_and_signal_coverage(self):
+        samples = [(i * 3600000, [], 2, 0.01, "BTCUSDT") for i in range(12)]
+        predictions = [[0.10, 0.10, 0.80] for _ in samples]
+        result = evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60)
+        self.assertEqual(result["majority_baseline_accuracy"], 1.0)
+        self.assertEqual(result["accuracy_lift_vs_baseline"], 0.0)
+        self.assertEqual(result["class_precision"]["UP"], 1.0)
+        self.assertEqual(result["signal_coverage"], 1.0)
+
+    def test_evaluation_rejects_mismatched_prediction_count(self):
+        with self.assertRaises(ValueError):
+            evaluate_predictions([(0, [], 2, 0.01)], [], 0.20, 0.60)
+
     def test_dataset_audit_reports_symbols_time_span_and_split_balance(self):
         samples = [
             (0, [], 0, -0.01, "BTCUSDT"),
