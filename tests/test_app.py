@@ -899,8 +899,7 @@ class AppSmokeTests(unittest.TestCase):
         original_symbols = set(trader.tr_ws_kline_symbols)
         current_open = (int(time.time() * 1000) // 900000) * 900000
         candles = [
-            [current_open-(60-i)*900000, "100", "102", "99", "101", "10",
-             current_open-(60-i)*900000+899999]
+            [current_open-(60-i)*900000, "100", "102", "99", "101", "10", True]
             for i in range(60)
         ]
         try:
