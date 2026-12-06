@@ -31,7 +31,7 @@ def summarize_dataset(samples, splits=None):
     return result
 
 
-def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60):
+def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60, min_up_margin=0.25):
     if len(samples) != len(predictions):
         raise ValueError("Örnek ve tahmin sayıları eşleşmeli")
     actual = [int(row[2]) for row in samples]
@@ -64,7 +64,7 @@ def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_con
         if timestamp < next_available_by_symbol.get(symbol, 0):
             continue
         up, down = float(probabilities[2]), float(probabilities[0])
-        if not math.isfinite(up) or not math.isfinite(down) or up < min_confidence or up - down < 0.25:
+        if (not math.isfinite(up) or not math.isfinite(down) or not math.isfinite(float(probabilities[1]))\n                or up < min_confidence or up - max(down, float(probabilities[1])) < min_up_margin):
             continue
         net = float(sample[3]) * 100.0 - float(round_trip_cost_pct)
         if not math.isfinite(net):
@@ -97,5 +97,5 @@ def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_con
                       "profit_factor": round(profit_factor, 3) if profit_factor is not None else None,
                       "estimated_cost_pct_total": round(total_cost, 3),
                       "round_trip_cost_pct_per_trade": round(float(round_trip_cost_pct), 3),
-                      "min_up_probability": round(float(min_confidence), 3), "qualified": bool(qualified)},
+                      "min_up_probability": round(float(min_confidence), 3), "min_up_margin": round(float(min_up_margin), 3), "qualified": bool(qualified)},
     }
