@@ -223,7 +223,7 @@ def _fetch_btcturk_reference_klines(symbol, interval, limit):
         _btcturk_last_call = time.monotonic()
     now_seconds = int(time.time())
     params = {"symbol": symbol, "resolution": 15,
-              "from": now_seconds - int(limit) * 900, "to": now_seconds}
+              "from": now_seconds - (int(limit) + 2) * 900, "to": now_seconds}
     try:
         response = requests.get(_BTCTURK_BASE_URL + "/v1/klines/history",
                                 params=params, timeout=15)
