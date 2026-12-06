@@ -894,11 +894,17 @@ class AppSmokeTests(unittest.TestCase):
             trader.market_data_sources.clear()
             trader.market_data_sources.update(original_sources)
 
-    def test_invalid_short_tr_symbol_is_rejected_before_network_requests(self):
-        with patch.object(trader.requests, "get",
-                          side_effect=AssertionError("invalid symbols must not call REST")):
-            with self.assertRaisesRegex(RuntimeError, "Geçersiz Binance TR paritesi"):
-                trader.get_binance_tr_klines("STRY", "15m", 60)
+    def test_short_valid_tr_symbol_stry_is_not_rejected_by_app(self):
+        import time
+        current_open = (int(time.time() * 1000) // 900000) * 900000
+        candles = [
+            [current_open-(60-i)*900000, "100", "102", "99", "101", "10",
+             current_open-(60-i)*900000+899999]
+            for i in range(60)
+        ]
+        with patch.object(trader, "get_tr_collector_klines", return_value=candles):
+            result = trader.get_binance_tr_klines("STRY", "15m", 60)
+        self.assertEqual(len(trader.completed_market_klines(result)), 60)
 
 
 if __name__ == "__main__":
