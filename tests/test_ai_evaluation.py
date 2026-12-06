@@ -44,6 +44,18 @@ class AIEvaluationTests(unittest.TestCase):
         self.assertEqual(result["class_precision"]["UP"], 1.0)
         self.assertEqual(result["signal_coverage"], 1.0)
 
+    def test_holdout_reports_1h_4h_8h_and_24h_signal_outcomes(self):
+        samples = [
+            (i * 24 * 3600000, [], 2, 0.01, "BTCUSDT",
+             {"1h": 0.01, "4h": 0.02, "8h": 0.03, "24h": 0.04})
+            for i in range(12)
+        ]
+        predictions = [[0.10, 0.10, 0.80] for _ in samples]
+        result = evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60)
+        self.assertEqual(set(result["horizon_backtests"]), {"1h", "4h", "8h", "24h"})
+        self.assertEqual(result["horizon_backtests"]["24h"]["trades"], 12)
+        self.assertGreater(result["horizon_backtests"]["24h"]["net_return_pct"], 0)
+
     def test_evaluation_rejects_mismatched_prediction_count(self):
         with self.assertRaises(ValueError):
             evaluate_predictions([(0, [], 2, 0.01)], [], 0.20, 0.60)
