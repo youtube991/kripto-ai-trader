@@ -443,6 +443,9 @@
         details.textContent=isTr
           ?"Render ortam değişkenlerine BINANCE_TR_API_KEY ve BINANCE_TR_API_SECRET ekle; ardından servisi yeniden dağıt."
           :"Render ortam değişkenlerine BINANCE_API_KEY ve BINANCE_API_SECRET ekle; ardından servisi yeniden dağıt.";
+      } else if(response.status===428){
+        status.textContent="Güvenlik onayı bekleniyor"; status.className="pill";
+        details.textContent=data.message || "Önce borsa API yönetiminde yalnızca okuma iznini etkinleştir, alım-satım ve para çekmeyi kapat, IP izin listesini aç.";
       } else {
         status.textContent="Bağlantı doğrulanamadı"; status.className="pill bad";
         details.textContent=data.message || "API izinlerini ve bağlantıyı kontrol et.";
