@@ -902,7 +902,8 @@ class AppSmokeTests(unittest.TestCase):
              current_open-(60-i)*900000+899999]
             for i in range(60)
         ]
-        with patch.object(trader, "get_tr_collector_klines", return_value=candles):
+        with patch.object(trader, "get_tr_collector_klines", return_value=None), \
+             patch.object(trader, "get_btcturk_reference_klines", return_value=candles):
             result = trader.get_binance_tr_klines("STRY", "15m", 60)
         self.assertEqual(len(trader.completed_market_klines(result)), 60)
 
