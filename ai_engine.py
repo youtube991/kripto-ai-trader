@@ -74,21 +74,24 @@ def feature_vector(candles, end_index=None):
         return (last / closes[-1-period] - 1.0) * 100.0
 
     gains, losses = [], []
-    for before, after in zip(closes[-15:-1], closes[-14:]):
+    for before, after in zip(closes[:-1], closes[1:]):
         delta = after - before
         gains.append(max(delta, 0.0))
         losses.append(max(-delta, 0.0))
-    avg_gain = sum(gains) / 14.0
-    avg_loss = sum(losses) / 14.0
+    avg_gain = sum(gains[:14]) / 14.0
+    avg_loss = sum(losses[:14]) / 14.0
+    for gain, loss in zip(gains[14:], losses[14:]):
+        avg_gain = (13.0 * avg_gain + gain) / 14.0
+        avg_loss = (13.0 * avg_loss + loss) / 14.0
     rsi = 100.0 if avg_loss == 0 and avg_gain else (50.0 if avg_loss == 0 else 100.0 - 100.0/(1.0 + avg_gain/avg_loss))
 
-    ema9 = _ema(closes[-60:], 9)
-    ema21 = _ema(closes[-60:], 21)
-    ema50 = _ema(closes[-60:], 50)
+    ema9 = _ema(closes, 9)
+    ema21 = _ema(closes, 21)
+    ema50 = _ema(closes, 50)
     fast_series = []
     slow_series = []
-    for i in range(len(closes[-60:])):
-        window = closes[-60:][:i+1]
+    for i in range(len(closes)):
+        window = closes[:i+1]
         fast_series.append(_ema(window, 12))
         slow_series.append(_ema(window, 26))
     macd_values = [a-b for a, b in zip(fast_series, slow_series)]
