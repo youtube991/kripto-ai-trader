@@ -125,6 +125,43 @@ class SimulatedOrderLifecycleTests(unittest.TestCase):
         retry = restarted.submit("persist-1", "BTCUSDT", "BUY", "0.01", "65000", FILTERS, "1")
         self.assertEqual(retry["order_id"], order["order_id"])
 
+    def test_fill_quantity_and_price_must_match_symbol_steps(self):
+        order = self.submit(fill_ratio="0")
+        with self.assertRaisesRegex(OrderValidationError, "stepSize"):
+            self.engine.apply_fill(order["order_id"], "bad-qty", "0.0045", "64000")
+        with self.assertRaisesRegex(OrderValidationError, "tickSize"):
+            self.engine.apply_fill(order["order_id"], "bad-price", "0.004", "64000.001")
+        unchanged = self.engine.get(order["order_id"])
+        self.assertEqual(unchanged["executed_quantity"], "0")
+
+    def test_failed_persistence_rolls_back_submit_fill_and_cancel(self):
+        saved = {}
+        engine = SimulatedOrderEngine()
+        engine.configure_persistence(lambda: saved, lambda state: saved.update(state))
+        engine._save_state = lambda state: (_ for _ in ()).throw(RuntimeError("storage unavailable"))
+        with self.assertRaisesRegex(RuntimeError, "storage unavailable"):
+            engine.submit("storage-fail", "BTCUSDT", "BUY", "0.01", "65000", FILTERS, "0")
+        self.assertEqual(engine._orders, {})
+        self.assertEqual(engine._idempotency, {})
+
+        engine._save_state = lambda state: saved.update(state)
+        order = engine.submit("storage-ok", "BTCUSDT", "BUY", "0.01", "65000", FILTERS, "0")
+        engine._save_state = lambda state: (_ for _ in ()).throw(RuntimeError("storage unavailable"))
+        with self.assertRaisesRegex(RuntimeError, "storage unavailable"):
+            engine.apply_fill(order["order_id"], "fill-storage-fail", "0.004", "64000")
+        self.assertEqual(engine.get(order["order_id"])["executed_quantity"], "0")
+        with self.assertRaisesRegex(RuntimeError, "storage unavailable"):
+            engine.cancel(order["order_id"])
+        self.assertEqual(engine.get(order["order_id"])["status"], "NEW")
+
+    def test_corrupt_persisted_ledger_is_rejected(self):
+        bad_state = {
+            "orders": {"order-1": {"order_id": "order-1", "status": "FILLED"}},
+            "idempotency": {"client-1": "order-1"},
+        }
+        with self.assertRaises(OrderValidationError):
+            SimulatedOrderEngine().configure_persistence(lambda: bad_state, lambda state: None)
+
     def test_reconciliation_reports_missing_unexpected_and_changed_fills(self):
         order = self.submit(fill_ratio="0.4")
         report = self.engine.reconcile_fills(order["order_id"], order["fills"])
