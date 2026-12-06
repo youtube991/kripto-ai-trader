@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 
 from simulated_order_engine import (
     IdempotencyConflict,
@@ -97,6 +98,43 @@ class SimulatedOrderLifecycleTests(unittest.TestCase):
     def test_unknown_order_cannot_be_canceled(self):
         with self.assertRaises(OrderValidationError):
             self.engine.cancel("not-an-order")
+
+    def test_multiple_fills_update_weighted_average_and_are_idempotent(self):
+        order = self.submit(fill_ratio="0")
+        first = self.engine.apply_fill(order["order_id"], "fill-1", "0.004", "64000")
+        self.assertEqual(first["status"], "PARTIALLY_FILLED")
+        self.assertEqual(first["remaining_quantity"], "0.006")
+        second = self.engine.apply_fill(order["order_id"], "fill-2", "0.006", "66000")
+        self.assertEqual(second["status"], "FILLED")
+        self.assertEqual(second["executed_quantity"], "0.01")
+        self.assertEqual(Decimal(second["average_fill_price"]), Decimal("65200"))
+        retried = self.engine.apply_fill(order["order_id"], "fill-2", "0.006", "66000")
+        self.assertEqual(len(retried["fills"]), 2)
+        with self.assertRaises(IdempotencyConflict):
+            self.engine.apply_fill(order["order_id"], "fill-2", "0.005", "66000")
+
+    def test_persistence_restores_orders_and_idempotency(self):
+        saved = {}
+        first_engine = SimulatedOrderEngine()
+        first_engine.configure_persistence(lambda: saved, lambda state: saved.update(state))
+        order = first_engine.submit("persist-1", "BTCUSDT", "BUY", "0.01", "65000", FILTERS, "0")
+        restarted = SimulatedOrderEngine()
+        restarted.configure_persistence(lambda: saved, lambda state: saved.update(state))
+        restored = restarted.get(order["order_id"])
+        self.assertEqual(restored["client_order_id"], "persist-1")
+        retry = restarted.submit("persist-1", "BTCUSDT", "BUY", "0.01", "65000", FILTERS, "1")
+        self.assertEqual(retry["order_id"], order["order_id"])
+
+    def test_reconciliation_reports_missing_unexpected_and_changed_fills(self):
+        order = self.submit(fill_ratio="0.4")
+        report = self.engine.reconcile_fills(order["order_id"], order["fills"])
+        self.assertTrue(report["matched"])
+        mismatch = self.engine.reconcile_fills(order["order_id"], [
+            {"fill_id": "external-only", "quantity": "0.004", "price": "65000"}
+        ])
+        self.assertFalse(mismatch["matched"])
+        self.assertIn("initial:test-001", mismatch["missing_fill_ids"])
+        self.assertIn("external-only", mismatch["unexpected_fill_ids"])
 
 
 if __name__ == "__main__":
