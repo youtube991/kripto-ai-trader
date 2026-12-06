@@ -148,6 +148,9 @@ class SimulatedOrderEngine:
                 "executed_quantity": format(filled, "f"),
                 "remaining_quantity": format(remaining, "f"),
                 "average_fill_price": normalized["price"] if filled > 0 else None,
+                "fills": ([{"fill_id": "initial:" + client_order_id,
+                            "quantity": format(filled, "f"),
+                            "price": normalized["price"]}] if filled > 0 else []),
                 "simulated": True,
                 "exchange_request_sent": False,
             }
