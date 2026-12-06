@@ -148,5 +148,19 @@ class GlobalDataGatewayTests(unittest.TestCase):
         self.assertEqual(bad_interval.status_code, 400)
 
 
+
+    def test_tr_collector_accepts_short_valid_symbol_stry(self):
+        response = Mock(status_code=451)
+        response.headers = {}
+        response.text = "region restricted"
+        response.raise_for_status.side_effect = gateway.requests.HTTPError("451")
+        with patch.object(gateway.requests, "get", return_value=response):
+            result = gateway.app.test_client().get(
+                "/v1/tr-klines?symbol=STRY&interval=15m&limit=60",
+                headers=self.headers())
+        self.assertEqual(result.status_code, 503)
+        self.assertNotEqual(result.status_code, 400)
+        self.assertEqual(result.get_json()["upstream_status"], 451)
+
 if __name__ == "__main__":
     unittest.main()
