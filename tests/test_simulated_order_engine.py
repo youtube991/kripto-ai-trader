@@ -78,6 +78,13 @@ class SimulatedOrderLifecycleTests(unittest.TestCase):
         second = self.submit()
         self.assertEqual(first["order_id"], second["order_id"])
 
+    def test_concurrent_duplicate_submissions_create_one_order(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            orders = list(pool.map(lambda _: self.submit(), range(24)))
+        self.assertEqual(len({order["order_id"] for order in orders}), 1)
+        self.assertEqual(len(self.engine._orders), 1)
+
     def test_same_id_with_different_order_is_rejected(self):
         self.submit()
         with self.assertRaises(IdempotencyConflict):
@@ -132,7 +139,7 @@ class SimulatedOrderLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(OrderValidationError, "tickSize"):
             self.engine.apply_fill(order["order_id"], "bad-price", "0.004", "64000.001")
         unchanged = self.engine.get(order["order_id"])
-        self.assertEqual(unchanged["executed_quantity"], "0")
+        self.assertEqual(Decimal(unchanged["executed_quantity"]), Decimal("0"))
 
     def test_failed_persistence_rolls_back_submit_fill_and_cancel(self):
         saved = {}
@@ -149,7 +156,7 @@ class SimulatedOrderLifecycleTests(unittest.TestCase):
         engine._save_state = lambda state: (_ for _ in ()).throw(RuntimeError("storage unavailable"))
         with self.assertRaisesRegex(RuntimeError, "storage unavailable"):
             engine.apply_fill(order["order_id"], "fill-storage-fail", "0.004", "64000")
-        self.assertEqual(engine.get(order["order_id"])["executed_quantity"], "0")
+        self.assertEqual(Decimal(engine.get(order["order_id"])["executed_quantity"]), Decimal("0"))
         with self.assertRaisesRegex(RuntimeError, "storage unavailable"):
             engine.cancel(order["order_id"])
         self.assertEqual(engine.get(order["order_id"])["status"], "NEW")
