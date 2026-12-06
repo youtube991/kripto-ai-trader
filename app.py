@@ -1307,10 +1307,36 @@ def get_tr_collector_klines(symbol, interval="15m", limit=120):
     return candles
 
 
+def get_btcturk_reference_klines(symbol, interval="15m", limit=120):
+    """Use BtcTurk only as labelled 15m scanner reference; never as a TR position mark."""
+    if interval != "15m" or not GLOBAL_DATA_SERVICE_URL or not GLOBAL_DATA_SERVICE_TOKEN:
+        return None
+    market_symbol = str(symbol).replace("_", "").upper()
+    if not market_symbol.isalnum() or len(market_symbol) < 4:
+        return None
+    payload = _market_gateway_get(
+        GLOBAL_DATA_SERVICE_URL + "/v1/btcturk-reference-klines",
+        {"symbol": market_symbol, "interval": interval, "limit": min(120, max(60, int(limit)))},
+        GLOBAL_DATA_SERVICE_TOKEN,
+    )
+    if payload.get("reference_only") is not True or payload.get("venue") != "BtcTurk":
+        raise RuntimeError("BtcTurk referans servisi kaynak kimliğini doğrulayamadı.")
+    candles = normalize_market_klines(payload.get("candles") or [], "BtcTurk reference", interval)
+    if len(completed_market_klines(candles)) < 60:
+        raise RuntimeError("BtcTurk referans verisi 60 kapanmış 15 dk mum eşiğini sağlayamadı.")
+    market_data_sources[market_symbol] = "BtcTurk referans mumları (Binance TR verisi değildir)"
+    log.info("BtcTurk referans mumları alındı: %s · %s mum; Binance TR fiyatlarıyla karıştırılmıyor.",
+             market_symbol, len(completed_market_klines(candles)))
+    return candles
+
+
+
 def get_binance_tr_klines(symbol, interval="15m", limit=120):
     """Prefer fresh native candles; fall back through the collector to paced direct REST."""
     global tr_api_last_call, tr_api_backoff_until
     market_symbol = str(symbol).replace("_", "").upper()
+    if not market_symbol.isalnum() or len(market_symbol) < 4:
+        raise RuntimeError(f"Geçersiz Binance TR paritesi: {market_symbol or 'boş'}.")
     cache_key = (market_symbol, interval, int(limit))
     current = time.monotonic()
 
@@ -1358,15 +1384,22 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
                         item["row"] + [False] for item in history if not item.get("closed")
                     ]
 
-            # A stale or incomplete history must not create a signal. Try the independent
-            # TR collector first, then paced official REST; never substitute another exchange.
-            try:
-                collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
-                if collector_candles:
-                    return validate_15m_history(collector_candles, "bağımsız servis")
-            except Exception as collector_error:
-                log.warning("Bağımsız Binance TR veri servisi kullanılamadı (%s): %s",
-                            market_symbol, str(collector_error)[:160])
+        # A stale or incomplete history must not create a signal. Try the independent
+        # TR collector first, then BtcTurk reference candles; never relabel other-venue data.
+        try:
+            collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
+            if collector_candles:
+                return validate_15m_history(collector_candles, "bağımsız servis")
+        except Exception as collector_error:
+            log.warning("Bağımsız Binance TR veri servisi kullanılamadı (%s): %s",
+                        market_symbol, str(collector_error)[:160])
+        try:
+            reference_candles = get_btcturk_reference_klines(market_symbol, interval, limit)
+            if reference_candles:
+                return validate_15m_history(reference_candles, "BtcTurk referans")
+        except Exception as reference_error:
+            log.warning("BtcTurk referans mumları kullanılamadı (%s): %s",
+                        market_symbol, str(reference_error)[:160])
     else:
         try:
             collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
@@ -1464,9 +1497,14 @@ def scan_binance_tr_market():
                 closed = completed_market_klines(candles)
                 if len(closed) < 60:
                     continue
-                item = score_market(raw_symbol, closed, source="Binance TR")
+                data_source = market_data_sources.get(raw_symbol, "Binance TR")
+                reference_only = data_source.startswith("BtcTurk referans")
+                venue_label = "BtcTurk (referans)" if reference_only else "Binance TR"
+                item = score_market(raw_symbol, closed, source=venue_label)
                 item.update({
-                    "exchange": "Binance TR",
+                    "exchange": venue_label,
+                    "data_source": data_source,
+                    "reference_only": reference_only,
                     "raw_symbol": raw_symbol,
                     "pair": market.get("symbol"),
                     "base_asset": market.get("baseAsset"),
