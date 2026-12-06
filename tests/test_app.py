@@ -923,7 +923,64 @@ class AppSmokeTests(unittest.TestCase):
         finally:
             trader.tr_ws_kline_symbols = original_symbols
 
+    def test_emergency_stop_blocks_new_paper_entries(self):
+        original_mode = trader.state["mode"]
+        trader.state["mode"] = "paper"
+        try:
+            with patch.object(trader, "setting", return_value="1"):
+                self.assertFalse(trader.open_paper_trade({"symbol":"BTCUSDT","price":100}, "global"))
+        finally:
+            trader.state["mode"] = original_mode
+
+    def test_consecutive_loss_cooldown_fails_closed_when_timestamp_is_invalid(self):
+        with patch.object(trader, "setting", return_value="not-a-timestamp"):
+            self.assertTrue(trader.risk_cooldown_active("global", "USDT"))
+
+    def test_consecutive_loss_cooldown_recognizes_future_expiry(self):
+        from datetime import datetime, timezone, timedelta
+        expiry = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()
+        with patch.object(trader, "setting", return_value=expiry):
+            self.assertTrue(trader.risk_cooldown_active("global", "USDT"))
+
+    def test_consecutive_loss_cooldown_allows_expired_timestamp(self):
+        from datetime import datetime, timezone, timedelta
+        expiry = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+        with patch.object(trader, "setting", return_value=expiry):
+            self.assertFalse(trader.risk_cooldown_active("global", "USDT"))
+
+
+    def test_market_shock_pauses_entries_after_fast_btc_move(self):
+        import time
+        now_ms = int(time.time() * 1000)
+        trader.global_radar_history["BTCUSDT"] = {
+            "price_points": [
+                [now_ms - 70000, 100.0],
+                [now_ms - 50000, 100.1],
+                [now_ms - 30000, 100.2],
+                [now_ms - 10000, 102.6],
+            ]
+        }
+        try:
+            with patch.object(trader, "setting", return_value=None), \
+                 patch.object(trader, "set_setting") as save:
+                self.assertTrue(trader.market_shock_pause_active("global", "USDT", now_ms))
+                save.assert_called_once()
+        finally:
+            trader.global_radar_history.pop("BTCUSDT", None)
+
+    def test_market_shock_ignores_small_move(self):
+        import time
+        now_ms = int(time.time() * 1000)
+        trader.global_radar_history["BTCUSDT"] = {
+            "price_points": [[now_ms - 70000, 100.0], [now_ms - 10000, 101.0]]
+        }
+        try:
+            with patch.object(trader, "setting", return_value=None), \
+                 patch.object(trader, "set_setting") as save:
+                self.assertFalse(trader.market_shock_pause_active("global", "USDT", now_ms))
+                save.assert_not_called()
+        finally:
+            trader.global_radar_history.pop("BTCUSDT", None)
 
 if __name__ == "__main__":
     unittest.main()
-

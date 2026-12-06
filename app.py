@@ -1,6 +1,6 @@
 import os, time, threading, sqlite3, logging, secrets, json, hmac, hashlib
 from urllib.parse import urlencode
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from functools import wraps
 from flask import Flask, jsonify, request, render_template, redirect, url_for, session, flash, Response
 import requests
@@ -1936,11 +1936,88 @@ def record_equity(exchange_name="global", quote_asset="USDT"):
     with db() as c:
         c.execute("INSERT INTO equity(ts,balance) VALUES(?,?)", (now(), current_balance(exchange_name, quote_asset)))
 
+def risk_cooldown_active(exchange_name="global", quote_asset="USDT"):
+    """Fail closed while a consecutive-loss cooldown is active."""
+    value = setting(f"risk_cooldown_until_{exchange_name}_{quote_asset}")
+    if not value:
+        return False
+    try:
+        until = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=timezone.utc)
+        return until > datetime.now(timezone.utc)
+    except (TypeError, ValueError):
+        # A malformed persisted risk state must not silently permit new entries.
+        return True
+
+
+def activate_loss_cooldown(exchange_name, quote_asset, threshold=3, minutes=60):
+    """Pause new entries after N consecutive realized losses in this portfolio."""
+    with db() as c:
+        rows = c.execute(
+            "SELECT pnl FROM trades WHERE status='CLOSED' AND exchange=? AND quote_asset=? ORDER BY closed_at DESC, id DESC LIMIT ?",
+            (exchange_name, quote_asset, threshold)
+        ).fetchall()
+    if len(rows) == threshold and all(float(row["pnl"] or 0) < 0 for row in rows):
+        until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        set_setting(f"risk_cooldown_until_{exchange_name}_{quote_asset}", until.isoformat())
+        log.warning("Risk cooldown activated for %s/%s after %s consecutive losses",
+                    exchange_name, quote_asset, threshold)
+    # A profitable close does not bypass an already active cooldown; expiry is time-based.
+
+
+def market_shock_pause_active(exchange_name="global", quote_asset="USDT", now_ms=None):
+    """Pause entries for 15 minutes after a >=2.5% BTC move within about one minute."""
+    key = f"risk_market_shock_until_{exchange_name}_{quote_asset}"
+    stored = setting(key)
+    if stored:
+        try:
+            until = datetime.fromisoformat(str(stored).replace("Z", "+00:00"))
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            if until > datetime.now(timezone.utc):
+                return True
+        except (TypeError, ValueError):
+            return True
+
+    now_ms = int(now_ms or time.time() * 1000)
+    with global_radar_history_lock:
+        item = global_radar_history.get("BTCUSDT") or {}
+        points = [list(point) for point in (item.get("price_points") or [])]
+    if len(points) < 2:
+        return False
+    latest_time, latest_price = int(points[-1][0]), float(points[-1][1])
+    # A stale benchmark must not be mistaken for a current market shock.
+    if latest_price <= 0 or now_ms - latest_time > 20_000 or latest_time > now_ms + 5_000:
+        return False
+    baseline = [point for point in points[:-1]
+                if int(point[0]) <= latest_time - 60_000 and float(point[1]) > 0]
+    if not baseline:
+        return False
+    base_time, base_price = int(baseline[-1][0]), float(baseline[-1][1])
+    if latest_time - base_time < 50_000:
+        return False
+    move_pct = abs(latest_price / base_price - 1.0)
+    if move_pct < 0.025:
+        return False
+    until = datetime.now(timezone.utc) + timedelta(minutes=15)
+    set_setting(key, until.isoformat())
+    log.warning("Market shock pause activated for %s/%s: BTC moved %.2f%% in about one minute",
+                exchange_name, quote_asset, move_pct * 100)
+    return True
+
+
 def open_paper_trade(signal, exchange_name="global"):
     if state["mode"] == "live":
         log.warning("Canlı emir engellendi: korumalı canlı emir yürütücüsü henüz etkin değil.")
         return False
+    if setting("risk_emergency_stop", "0") == "1":
+        return False
     quote_asset = "USDT" if exchange_name == "global" else str(signal.get("quote_asset") or "TRY").upper()
+    if risk_cooldown_active(exchange_name, quote_asset):
+        return False
+    if market_shock_pause_active(exchange_name, quote_asset):
+        return False
     if exchange_name not in ("global", "tr") or quote_asset not in ("USDT", "TRY"):
         return False
     if signal.get("price_stale") or signal.get("crash") or signal.get("score", 0) < 70:
@@ -2010,7 +2087,9 @@ def close_trade(trade, price, reason):
             row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
             cash = float(row["value"]) if row else PAPER_START_BALANCE
             c.execute("UPDATE settings SET value=? WHERE key=?", (str(cash+exit_price*qty-exit_fee), key))
-    if cur.rowcount: record_equity(exchange_name, quote_asset)
+    if cur.rowcount:
+        record_equity(exchange_name, quote_asset)
+        activate_loss_cooldown(exchange_name, quote_asset)
     return bool(cur.rowcount)
 
 def position_5m_crash_detected(symbol, exchange_name):
@@ -2197,6 +2276,9 @@ def index():
                            portfolio_exchange=selected_exchange, portfolio_quote=selected_quote,
                            trade_exchange=setting("trade_exchange", "global"),
                            bot_enabled=setting("bot_enabled","0")=="1",
+                           risk_emergency_stop=setting("risk_emergency_stop","0")=="1",
+                           risk_per_trade=RISK_PER_TRADE, max_daily_loss=MAX_DAILY_LOSS,
+                           max_positions=MAX_POSITIONS,
                            ai_status=ai_engine.model_status(), ai_training=training_snapshot,
                            live_allowed=ALLOW_LIVE and bool(API_KEY and API_SECRET))
 
@@ -2217,6 +2299,13 @@ def control():
     elif action == "stop":
         set_setting("bot_enabled","0")
         flash("Yeni işlemler durduruldu. Açık pozisyonların stop/hedef takibi devam eder.")
+    elif action == "emergency_stop":
+        set_setting("risk_emergency_stop", "1")
+        set_setting("bot_enabled", "0")
+        flash("ACİL DURDURMA AKTİF: Yeni sanal pozisyon girişleri engellendi. Açık pozisyonların stop/hedef takibi devam eder.")
+    elif action == "emergency_resume":
+        set_setting("risk_emergency_stop", "0")
+        flash("Acil durdurma kaldırıldı. Bot ayrıca Başlat düğmesiyle çalıştırılabilir.")
     elif action == "mode":
         requested = request.form.get("mode","paper")
         if requested == "live":
