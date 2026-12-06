@@ -1,6 +1,36 @@
 """Cost-aware evaluation helpers for chronological LightGBM holdout tests."""
 import math
 
+def summarize_dataset(samples, splits=None):
+    """Return a compact, reproducible audit of the samples used for model training."""
+    rows = list(samples or [])
+    timestamps = [int(row[0]) for row in rows if len(row) > 0]
+    symbols = sorted({str(row[4]) for row in rows if len(row) > 4 and row[4]})
+
+    def describe(part):
+        counts = {"DOWN": 0, "SIDEWAYS": 0, "UP": 0}
+        part = list(part or [])
+        for row in part:
+            if len(row) > 2:
+                label = int(row[2])
+                if label in (0, 1, 2):
+                    counts[("DOWN", "SIDEWAYS", "UP")[label]] += 1
+        return {"samples": len(part), "class_counts": counts}
+
+    result = {
+        "samples": len(rows),
+        "symbols_count": len(symbols),
+        "symbols": symbols[:20],
+        "timestamp_start_ms": min(timestamps) if timestamps else None,
+        "timestamp_end_ms": max(timestamps) if timestamps else None,
+        "time_span_hours": round((max(timestamps) - min(timestamps)) / 3_600_000, 1) if len(timestamps) > 1 else 0.0,
+        "classes": describe(rows)["class_counts"],
+    }
+    if splits:
+        result["splits"] = {name: describe(part) for name, part in splits.items()}
+    return result
+
+
 def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60):
     actual = [int(row[2]) for row in samples]
     predicted = [max(range(3), key=lambda i: values[i]) for values in predictions]
