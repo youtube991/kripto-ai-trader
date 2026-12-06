@@ -1,6 +1,6 @@
 import os, time, threading, sqlite3, logging, secrets, json, hmac, hashlib
 from urllib.parse import urlencode
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from functools import wraps
 from flask import Flask, jsonify, request, render_template, redirect, url_for, session, flash, Response
 import requests
@@ -1959,7 +1959,7 @@ def activate_loss_cooldown(exchange_name, quote_asset, threshold=3, minutes=60):
             (exchange_name, quote_asset, threshold)
         ).fetchall()
     if len(rows) == threshold and all(float(row["pnl"] or 0) < 0 for row in rows):
-        until = datetime.now(timezone.utc) + __import__("datetime").timedelta(minutes=minutes)
+        until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
         set_setting(f"risk_cooldown_until_{exchange_name}_{quote_asset}", until.isoformat())
         log.warning("Risk cooldown activated for %s/%s after %s consecutive losses",
                     exchange_name, quote_asset, threshold)
