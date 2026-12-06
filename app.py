@@ -1966,6 +1966,47 @@ def activate_loss_cooldown(exchange_name, quote_asset, threshold=3, minutes=60):
     # A profitable close does not bypass an already active cooldown; expiry is time-based.
 
 
+def market_shock_pause_active(exchange_name="global", quote_asset="USDT", now_ms=None):
+    """Pause entries for 15 minutes after a >=2.5% BTC move within about one minute."""
+    key = f"risk_market_shock_until_{exchange_name}_{quote_asset}"
+    stored = setting(key)
+    if stored:
+        try:
+            until = datetime.fromisoformat(str(stored).replace("Z", "+00:00"))
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            if until > datetime.now(timezone.utc):
+                return True
+        except (TypeError, ValueError):
+            return True
+
+    now_ms = int(now_ms or time.time() * 1000)
+    with global_radar_history_lock:
+        item = global_radar_history.get("BTCUSDT") or {}
+        points = [list(point) for point in (item.get("price_points") or [])]
+    if len(points) < 2:
+        return False
+    latest_time, latest_price = int(points[-1][0]), float(points[-1][1])
+    # A stale benchmark must not be mistaken for a current market shock.
+    if latest_price <= 0 or now_ms - latest_time > 20_000 or latest_time > now_ms + 5_000:
+        return False
+    baseline = [point for point in points[:-1]
+                if int(point[0]) <= latest_time - 60_000 and float(point[1]) > 0]
+    if not baseline:
+        return False
+    base_time, base_price = int(baseline[-1][0]), float(baseline[-1][1])
+    if latest_time - base_time < 50_000:
+        return False
+    move_pct = abs(latest_price / base_price - 1.0)
+    if move_pct < 0.025:
+        return False
+    until = datetime.now(timezone.utc) + timedelta(minutes=15)
+    set_setting(key, until.isoformat())
+    log.warning("Market shock pause activated for %s/%s: BTC moved %.2f%% in about one minute",
+                exchange_name, quote_asset, move_pct * 100)
+    return True
+
+
 def open_paper_trade(signal, exchange_name="global"):
     if state["mode"] == "live":
         log.warning("Canlı emir engellendi: korumalı canlı emir yürütücüsü henüz etkin değil.")
@@ -1974,6 +2015,8 @@ def open_paper_trade(signal, exchange_name="global"):
         return False
     quote_asset = "USDT" if exchange_name == "global" else str(signal.get("quote_asset") or "TRY").upper()
     if risk_cooldown_active(exchange_name, quote_asset):
+        return False
+    if market_shock_pause_active(exchange_name, quote_asset):
         return False
     if exchange_name not in ("global", "tr") or quote_asset not in ("USDT", "TRY"):
         return False
