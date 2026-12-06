@@ -2234,6 +2234,8 @@ def index():
                            trade_exchange=setting("trade_exchange", "global"),
                            bot_enabled=setting("bot_enabled","0")=="1",
                            risk_emergency_stop=setting("risk_emergency_stop","0")=="1",
+                           risk_per_trade=RISK_PER_TRADE, max_daily_loss=MAX_DAILY_LOSS,
+                           max_positions=MAX_POSITIONS,
                            ai_status=ai_engine.model_status(), ai_training=training_snapshot,
                            live_allowed=ALLOW_LIVE and bool(API_KEY and API_SECRET))
 
