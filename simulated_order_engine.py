@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import threading
 import uuid
+import copy
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 from typing import Any
 
@@ -92,6 +93,25 @@ class SimulatedOrderEngine:
         self._lock = threading.RLock()
         self._orders: dict[str, dict[str, Any]] = {}
         self._idempotency: dict[str, str] = {}
+        self._save_state = None
+
+    def configure_persistence(self, load_state, save_state):
+        """Attach durable application storage; never contacts an exchange."""
+        with self._lock:
+            self._save_state = save_state
+            state = load_state() or {}
+            self._orders = copy.deepcopy(state.get("orders", {}))
+            self._idempotency = dict(state.get("idempotency", {}))
+            for client_id, order_id in self._idempotency.items():
+                if order_id not in self._orders:
+                    raise OrderValidationError("Kalıcı emir defteri tutarsız; işlem durduruldu.")
+
+    def _persist(self):
+        if self._save_state:
+            self._save_state({
+                "orders": copy.deepcopy(self._orders),
+                "idempotency": dict(self._idempotency),
+            })
 
     def submit(self, client_order_id: str, symbol: str, side: str,
                quantity: Any, price: Any, filters: dict[str, Any],
@@ -133,12 +153,84 @@ class SimulatedOrderEngine:
             }
             self._orders[order_id] = order
             self._idempotency[client_order_id] = order_id
-            return dict(order)
+            self._persist()
+            return copy.deepcopy(order)
 
     def get(self, order_id: str) -> dict[str, Any] | None:
         with self._lock:
             order = self._orders.get(str(order_id or ""))
-            return dict(order) if order else None
+            return copy.deepcopy(order) if order else None
+
+    def apply_fill(self, order_id: str, fill_id: str, quantity: Any,
+                   price: Any) -> dict[str, Any]:
+        fill_id = str(fill_id or "").strip()
+        if not fill_id or len(fill_id) > 128:
+            raise OrderValidationError("1-128 karakterlik fill_id gerekli.")
+        qty = _decimal(quantity, "Gerçekleşen mikt")
+        fill_price = _decimal(price, "Gerçekleşme fiyatı")
+        if qty <= 0 or fill_price <= 0:
+            raise OrderValidationError("Gerçekleşen miktar ve fiyat sıfırdan büyük olmalı.")
+        with self._lock:
+            order = self._orders.get(str(order_id or ""))
+            if not order:
+                raise OrderValidationError("Simülasyon emri bulunamadı.")
+            for previous in order.get("fills", []):
+                if previous["fill_id"] == fill_id:
+                    if previous["quantity"] != format(qty, "f") or previous["price"] != format(fill_price, "f"):
+                        raise IdempotencyConflict("Aynı fill_id farklı gerçekleşme verisiyle kullanılamaz.")
+                    return copy.deepcopy(order)
+            if order["status"] in {"FILLED", "CANCELED"}:
+                raise OrderValidationError("Tamamlanmış/iptal edilmiş emre yeni gerçekleşme eklenemez.")
+            remaining = _decimal(order["remaining_quantity"], "Kalan miktar")
+            if qty > remaining:
+                raise OrderValidationError("Gerçekleşen miktar kalan miktarı aşamaz.")
+            old_filled = _decimal(order["executed_quantity"], "Gerçekleşen miktar")
+            old_avg = (_decimal(order["average_fill_price"], "Ortalama fiyat")
+                       if old_filled > 0 else Decimal("0"))
+            new_filled = old_filled + qty
+            avg = ((old_filled * old_avg) + (qty * fill_price)) / new_filled
+            new_remaining = remaining - qty
+            order.setdefault("fills", []).append({
+                "fill_id": fill_id, "quantity": format(qty, "f"),
+                "price": format(fill_price, "f"),
+            })
+            order["executed_quantity"] = format(new_filled, "f")
+            order["remaining_quantity"] = format(new_remaining, "f")
+            order["average_fill_price"] = format(avg, "f")
+            order["status"] = "FILLED" if new_remaining == 0 else "PARTIALLY_FILLED"
+            self._persist()
+            return copy.deepcopy(order)
+
+    def reconcile_fills(self, order_id: str, observed_fills: list[dict[str, Any]]) -> dict[str, Any]:
+        """Compare supplied fill records; performs no exchange or network calls."""
+        if not isinstance(observed_fills, list):
+            raise OrderValidationError("Gerçekleşme listesi dizi olmalı.")
+        with self._lock:
+            order = self._orders.get(str(order_id or ""))
+            if not order:
+                raise OrderValidationError("Simülasyon emri bulunamadı.")
+            local = {f["fill_id"]: f for f in order.get("fills", [])}
+            observed = {}
+            for fill in observed_fills:
+                if not isinstance(fill, dict):
+                    raise OrderValidationError("Gerçekleşme kaydı nesne olmalı.")
+                fill_id = str(fill.get("fill_id") or "").strip()
+                qty = _decimal(fill.get("quantity"), "Gerçekleşen mikt")
+                price = _decimal(fill.get("price"), "Gerçekleşme fiyatı")
+                if not fill_id or qty <= 0 or price <= 0 or fill_id in observed:
+                    raise OrderValidationError("Gerçekleşme kaydı geçersiz veya yinelenmiş.")
+                observed[fill_id] = {"fill_id": fill_id, "quantity": format(qty, "f"),
+                                     "price": format(price, "f")}
+            missing = sorted(set(local) - set(observed))
+            unexpected = sorted(set(observed) - set(local))
+            changed = sorted(k for k in set(local) & set(observed) if local[k] != observed[k])
+            return {
+                "order_id": order["order_id"], "simulated": True,
+                "network_request_sent": False, "matched": not (missing or unexpected or changed),
+                "local_fill_count": len(local), "observed_fill_count": len(observed),
+                "missing_fill_ids": missing, "unexpected_fill_ids": unexpected,
+                "changed_fill_ids": changed,
+            }
 
     def cancel(self, order_id: str) -> dict[str, Any]:
         with self._lock:
@@ -148,7 +240,8 @@ class SimulatedOrderEngine:
             if order["status"] in {"FILLED", "CANCELED"}:
                 raise OrderValidationError("Tamamlanmış veya iptal edilmiş emir iptal edilemez.")
             order["status"] = "CANCELED"
-            return dict(order)
+            self._persist()
+            return copy.deepcopy(order)
 
 
 engine = SimulatedOrderEngine()
