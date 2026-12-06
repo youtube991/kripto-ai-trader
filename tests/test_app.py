@@ -42,6 +42,61 @@ class AppSmokeTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 409)
 
+    def test_global_account_rejects_key_with_withdrawal_permission(self):
+        trader.API_KEY = "test-key"
+        trader.API_SECRET = "test-secret"
+        auth = {"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()}
+        with patch.object(trader, "binance_global_api_key_permissions", return_value={
+            "enableReading": True, "enableSpotAndMarginTrading": False,
+            "enableWithdrawals": True, "ipRestrict": True,
+        }), patch.object(trader, "exchange") as exchange_mock:
+            response = trader.app.test_client().get("/api/binance/account", headers=auth)
+        self.assertEqual(response.status_code, 403)
+        exchange_mock.assert_not_called()
+
+    def test_global_account_requires_ip_restriction(self):
+        trader.API_KEY = "test-key"
+        trader.API_SECRET = "test-secret"
+        auth = {"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()}
+        with patch.object(trader, "binance_global_api_key_permissions", return_value={
+            "enableReading": True, "enableSpotAndMarginTrading": False,
+            "enableWithdrawals": False, "ipRestrict": False,
+        }), patch.object(trader, "exchange") as exchange_mock:
+            response = trader.app.test_client().get("/api/binance/account", headers=auth)
+        self.assertEqual(response.status_code, 403)
+        exchange_mock.assert_not_called()
+
+    def test_global_account_reads_balance_only_after_safe_key_checks(self):
+        trader.API_KEY = "test-key"
+        trader.API_SECRET = "test-secret"
+        auth = {"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()}
+        exchange_mock = Mock()
+        exchange_mock.fetch_balance.return_value = {"USDT": {"free": "12.5", "used": "1.5", "total": "14"}}
+        with patch.object(trader, "binance_global_api_key_permissions", return_value={
+            "enableReading": True, "enableSpotAndMarginTrading": False,
+            "enableWithdrawals": False, "ipRestrict": True,
+        }), patch.object(trader, "exchange", return_value=exchange_mock):
+            response = trader.app.test_client().get("/api/binance/account", headers=auth)
+        payload = response.get_json()
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["api_key_permissions"]["trading"])
+        self.assertFalse(payload["api_key_permissions"]["withdrawals"])
+        self.assertTrue(payload["api_key_permissions"]["ip_restricted"])
+        self.assertEqual(payload["usdt_total"], 14.0)
+        self.assertFalse(payload["live_orders_enabled"])
+        exchange_mock.fetch_balance.assert_called_once_with()
+
+    def test_binance_tr_account_requires_manual_read_only_attestation(self):
+        trader.BINANCE_TR_API_KEY = "test-key"
+        trader.BINANCE_TR_API_SECRET = "test-secret"
+        trader.BINANCE_TR_READ_ONLY_CONFIRMED = False
+        auth = {"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()}
+        with patch("app.requests.get") as request_mock:
+            response = trader.app.test_client().get("/api/binance-tr/account", headers=auth)
+        self.assertEqual(response.status_code, 428)
+        request_mock.assert_not_called()
+
     def test_indicators_include_atr(self):
         candles = []
         for i in range(70):
