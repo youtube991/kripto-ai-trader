@@ -870,10 +870,10 @@ class AppSmokeTests(unittest.TestCase):
 
     def test_btcturk_reference_klines_are_labelled_and_15m_only(self):
         import time
-        original_url, original_token = trader.TR_DATA_SERVICE_URL, trader.TR_DATA_SERVICE_TOKEN
+        original_url, original_token = trader.GLOBAL_DATA_SERVICE_URL, trader.GLOBAL_DATA_SERVICE_TOKEN
         original_sources = dict(trader.market_data_sources)
-        trader.TR_DATA_SERVICE_URL = "https://collector.example"
-        trader.TR_DATA_SERVICE_TOKEN = "ci-token"
+        trader.GLOBAL_DATA_SERVICE_URL = "https://collector.example"
+        trader.GLOBAL_DATA_SERVICE_TOKEN = "ci-token"
         current_open = (int(time.time() * 1000) // 900000) * 900000
         candles = [
             [current_open-(60-i)*900000, "100", "102", "99", "101", "10",
@@ -890,7 +890,7 @@ class AppSmokeTests(unittest.TestCase):
             mocked.assert_called_once()
             self.assertIsNone(trader.get_btcturk_reference_klines("BTCTRY", "1m", 60))
         finally:
-            trader.TR_DATA_SERVICE_URL, trader.TR_DATA_SERVICE_TOKEN = original_url, original_token
+            trader.GLOBAL_DATA_SERVICE_URL, trader.GLOBAL_DATA_SERVICE_TOKEN = original_url, original_token
             trader.market_data_sources.clear()
             trader.market_data_sources.update(original_sources)
 
