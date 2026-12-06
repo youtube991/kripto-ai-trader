@@ -867,6 +867,40 @@ class AppSmokeTests(unittest.TestCase):
                "price_points":[[now_ms-300000,0.9],[now_ms-60000,1.0]],"volume_buckets":[]}
         self.assertEqual(trader.evaluate_fast_radar({"STALEUSDT":stale},now_ms),([],[],[],[]))
 
+
+    def test_btcturk_reference_klines_are_labelled_and_15m_only(self):
+        import time
+        original_url, original_token = trader.TR_DATA_SERVICE_URL, trader.TR_DATA_SERVICE_TOKEN
+        original_sources = dict(trader.market_data_sources)
+        trader.TR_DATA_SERVICE_URL = "https://collector.example"
+        trader.TR_DATA_SERVICE_TOKEN = "ci-token"
+        current_open = (int(time.time() * 1000) // 900000) * 900000
+        candles = [
+            [current_open-(60-i)*900000, "100", "102", "99", "101", "10",
+             current_open-(60-i)*900000+899999]
+            for i in range(60)
+        ]
+        try:
+            with patch.object(trader, "_market_gateway_get",
+                              return_value={"ok": True, "venue": "BtcTurk",
+                                            "reference_only": True, "candles": candles}) as mocked:
+                result = trader.get_btcturk_reference_klines("BTCTRY", "15m", 60)
+            self.assertEqual(len(trader.completed_market_klines(result)), 60)
+            self.assertIn("BtcTurk referans", trader.market_data_sources["BTCTRY"])
+            mocked.assert_called_once()
+            self.assertIsNone(trader.get_btcturk_reference_klines("BTCTRY", "1m", 60))
+        finally:
+            trader.TR_DATA_SERVICE_URL, trader.TR_DATA_SERVICE_TOKEN = original_url, original_token
+            trader.market_data_sources.clear()
+            trader.market_data_sources.update(original_sources)
+
+    def test_invalid_short_tr_symbol_is_rejected_before_network_requests(self):
+        with patch.object(trader.requests, "get",
+                          side_effect=AssertionError("invalid symbols must not call REST")):
+            with self.assertRaisesRegex(RuntimeError, "Geçersiz Binance TR paritesi"):
+                trader.get_binance_tr_klines("STRY", "15m", 60)
+
+
 if __name__ == "__main__":
     unittest.main()
 
