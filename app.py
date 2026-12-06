@@ -1309,15 +1309,15 @@ def get_tr_collector_klines(symbol, interval="15m", limit=120):
 
 def get_btcturk_reference_klines(symbol, interval="15m", limit=120):
     """Use BtcTurk only as labelled 15m scanner reference; never as a TR position mark."""
-    if interval != "15m" or not TR_DATA_SERVICE_URL or not TR_DATA_SERVICE_TOKEN:
+    if interval != "15m" or not GLOBAL_DATA_SERVICE_URL or not GLOBAL_DATA_SERVICE_TOKEN:
         return None
     market_symbol = str(symbol).replace("_", "").upper()
     if not market_symbol.isalnum() or len(market_symbol) < 4:
         return None
     payload = _market_gateway_get(
-        TR_DATA_SERVICE_URL + "/v1/btcturk-reference-klines",
+        GLOBAL_DATA_SERVICE_URL + "/v1/btcturk-reference-klines",
         {"symbol": market_symbol, "interval": interval, "limit": min(120, max(60, int(limit)))},
-        TR_DATA_SERVICE_TOKEN,
+        GLOBAL_DATA_SERVICE_TOKEN,
     )
     if payload.get("reference_only") is not True or payload.get("venue") != "BtcTurk":
         raise RuntimeError("BtcTurk referans servisi kaynak kimliğini doğrulayamadı.")
