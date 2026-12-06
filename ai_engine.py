@@ -224,7 +224,7 @@ def train_model(samples, model_path=None):
         raise ValueError("Üç piyasa sınıfının her biri için en az 25 eğitim örneği gerekli")
     try:
         import lightgbm as lgb
-        from ai_evaluation import evaluate_predictions
+        from ai_evaluation import evaluate_predictions, summarize_dataset
     except ImportError as exc:
         raise RuntimeError("LightGBM veya AI değerlendirme modülü kurulu değil") from exc
     x_train, y_train = [row[1] for row in train], [int(row[2]) for row in train]
@@ -260,10 +260,14 @@ def train_model(samples, model_path=None):
     with _MODEL_LOCK:
         _MODEL = model
         _MODEL_MTIME = os.path.getmtime(path)
+    dataset_audit = summarize_dataset(ordered, {
+        "train": train, "validation": valid, "test": test,
+    })
     return {
         "ready": True, "model": "LightGBM", "samples": len(ordered),
         "train_samples": len(train), "validation_samples": len(valid), "test_samples": len(test),
-        "class_counts_train": counts, "best_iteration": int(model.best_iteration or 0),
+        "class_counts_train": counts, "dataset_audit": dataset_audit,
+        "best_iteration": int(model.best_iteration or 0),
         "trained_at": datetime.now(timezone.utc).isoformat(), **metrics,
     }
 
