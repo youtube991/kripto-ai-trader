@@ -34,6 +34,13 @@ def summarize_dataset(samples, splits=None):
 def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60, min_up_margin=0.25):
     if len(samples) != len(predictions):
         raise ValueError("Örnek ve tahmin sayıları eşleşmeli")
+    for values in predictions:
+        if len(values) != 3:
+            raise ValueError("Her tahmin DOWN, SIDEWAYS ve UP için üç olasılık içermeli")
+        probabilities = [float(value) for value in values]
+        if (not all(math.isfinite(value) and 0.0 <= value <= 1.0 for value in probabilities)
+                or abs(sum(probabilities) - 1.0) > 0.05):
+            raise ValueError("Model olasılıkları geçersiz veya normalize değil")
     actual = [int(row[2]) for row in samples]
     predicted = [max(range(3), key=lambda i: values[i]) for values in predictions]
     accuracy = sum(a == p for a, p in zip(actual, predicted)) / max(1, len(actual))
