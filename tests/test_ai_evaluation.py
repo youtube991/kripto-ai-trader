@@ -48,6 +48,11 @@ class AIEvaluationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate_predictions([(0, [], 2, 0.01)], [], 0.20, 0.60)
 
+    def test_evaluation_rejects_malformed_probability_vectors(self):
+        samples = [(0, [], 2, 0.01)]
+        with self.assertRaises(ValueError):
+            evaluate_predictions(samples, [[0.1, 0.9]], 0.20, 0.60)
+
     def test_dataset_audit_reports_symbols_time_span_and_split_balance(self):
         samples = [
             (0, [], 0, -0.01, "BTCUSDT"),
