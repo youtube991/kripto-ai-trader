@@ -114,25 +114,31 @@ def feature_vector(candles, end_index=None):
     ]
 
 
-def build_training_rows(candle_sets, horizon=4, step=3):
-    """Return timestamp-sorted samples; future candles are used only for labels."""
+def build_training_rows(candle_sets, horizon=4, step=3, evaluation_horizons=(4, 16, 32, 96)):
+    """Build 1h labels plus independent 1h/4h/8h/24h forward returns for holdout analysis."""
     samples = []
+    horizons = sorted({int(horizon), *(int(value) for value in evaluation_horizons if int(value) > 0)})
+    max_horizon = max(horizons)
+    horizon_names = {4: "1h", 16: "4h", 32: "8h", 96: "24h"}
     for symbol, candles in candle_sets:
         try:
             candles = validate_candles(candles, min_rows=100)
         except ValueError:
             continue
-        for index in range(55, len(candles)-horizon, step):
+        for index in range(55, len(candles)-max_horizon, step):
             try:
                 features = feature_vector(candles, index)
                 current = float(candles[index][4])
-                future = float(candles[index+horizon][4])
                 if current <= 0:
                     continue
-                forward_return = future/current - 1.0
+                forward_returns = {}
+                for bars in horizons:
+                    future = float(candles[index+bars][4])
+                    forward_returns[horizon_names.get(bars, f"{bars}x15m")] = future/current - 1.0
+                forward_return = forward_returns[horizon_names.get(int(horizon), f"{int(horizon)}x15m")]
                 label = 2 if forward_return >= LABEL_THRESHOLDS[1] else (0 if forward_return <= LABEL_THRESHOLDS[0] else 1)
                 timestamp = int(candles[index][0]) if candles[index][0] is not None else index
-                samples.append((timestamp, features, label, forward_return, symbol))
+                samples.append((timestamp, features, label, forward_return, symbol, forward_returns))
             except (ValueError, TypeError, IndexError, ZeroDivisionError):
                 continue
     samples.sort(key=lambda item: item[0])
