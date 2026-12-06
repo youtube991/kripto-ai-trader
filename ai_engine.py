@@ -132,7 +132,7 @@ def build_training_rows(candle_sets, horizon=4, step=3):
                 forward_return = future/current - 1.0
                 label = 2 if forward_return >= LABEL_THRESHOLDS[1] else (0 if forward_return <= LABEL_THRESHOLDS[0] else 1)
                 timestamp = int(candles[index][0]) if candles[index][0] is not None else index
-                samples.append((timestamp, features, label, forward_return))
+                samples.append((timestamp, features, label, forward_return, symbol))
             except (ValueError, TypeError, IndexError, ZeroDivisionError):
                 continue
     samples.sort(key=lambda item: item[0])
