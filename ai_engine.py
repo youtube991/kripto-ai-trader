@@ -175,7 +175,7 @@ def model_status():
         "llama_configured": bool(os.getenv("OLLAMA_BASE_URL")),
         "llama_model": os.getenv("OLLAMA_MODEL", "llama3.2:3b"),
         "min_up_confidence": float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60")),
-        "min_up_margin": float(os.getenv("AI_MIN_UP_MARGIN", "0.12")),
+        "min_up_margin": float(os.getenv("AI_MIN_UP_MARGIN", "0.25")),
         "backtest_round_trip_cost_pct": float(os.getenv("AI_ROUND_TRIP_COST_PCT", "0.30")),
         "persistence_note": "Model dosyası bu sunucunun geçici diskinde; yeniden başlatmada kaybolabilir." if model else "Henüz eğitilmiş model yok.",
     }
@@ -263,7 +263,8 @@ def train_model(samples, model_path=None):
     predictions = model.predict(x_test, num_iteration=model.best_iteration)
     cost_pct = float(os.getenv("AI_ROUND_TRIP_COST_PCT", "0.30"))
     min_confidence = float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60"))
-    metrics = evaluate_predictions(test, predictions, cost_pct, min_confidence)
+    min_up_margin = float(os.getenv("AI_MIN_UP_MARGIN", "0.25"))
+    metrics = evaluate_predictions(test, predictions, cost_pct, min_confidence, min_up_margin)
     backtest = metrics["backtest"]
     if not backtest["qualified"]:
         raise ValueError(
