@@ -494,6 +494,8 @@ def get_klines(symbol, interval="15m", limit=120):
                 ) from binance_error
 
 def indicators(klines):
+    # Technical rules and LightGBM consume the same validated, closed OHLCV history.
+    klines = ai_engine.validate_candles(klines, min_rows=55)
     closes = [float(k[4]) for k in klines]
     highs = [float(k[2]) for k in klines]
     lows = [float(k[3]) for k in klines]
@@ -545,7 +547,12 @@ def score_market(symbol, k15, k5=None, source=None):
     if x["rsi"] > 75: score -= 25; reasons.append("Aşırı alım riski")
     if x["change_pct"] < -4: score -= 40; reasons.append("Ani düşüş filtresi")
     crash = x["change_pct"] <= -2.5
-    signal = {"symbol":symbol, "price":x["price"], "score":max(0,min(100,score)),
+    technical_score = max(0, min(100, score))
+    technical_decision = "SELL" if crash or technical_score <= 25 else ("BUY" if technical_score >= 70 else "WAIT")
+    signal = {"symbol":symbol, "price":x["price"], "score":technical_score,
+              "decision":technical_decision,
+              "decision_label":"AL" if technical_decision == "BUY" else ("SAT / alımdan kaçın" if technical_decision == "SELL" else "BEKLE"),
+              "decision_scope":"Yeni pozisyon araştırma sinyali; açık pozisyon kapatma emri değildir.",
               "price_source": source or market_data_sources.get(symbol, "Binance Global"),
               "decision_engine":"technical_rules", "decision_explanation":"EMA, MACD, RSI, hacim ve volatilite filtreleri",
               "rsi":round(x["rsi"],1), "volume_ratio":round(x["volume_ratio"],2),
@@ -562,6 +569,16 @@ def score_market(symbol, k15, k5=None, source=None):
         )
         up_probability = prediction["probabilities"]["UP"]
         signal["score"] = round(max(0, min(100, 0.55*signal["score"] + 0.45*up_probability*100)))
+        if technical_decision == "BUY" and prediction["decision"] == "BUY":
+            signal["decision"] = "BUY"
+            signal["decision_label"] = "AL"
+        elif technical_decision == "SELL" and prediction["decision"] == "AVOID":
+            signal["decision"] = "SELL"
+            signal["decision_label"] = "SAT / alımdan kaçın"
+        else:
+            signal["decision"] = "WAIT"
+            signal["decision_label"] = "BEKLE"
+        signal["decision_explanation"] += " LightGBM ve teknik kurallar aynı yönü doğrulamadıkça sinyal BEKLE olur."
         signal["reasons"].append(
             "AI yukarı olasılığı: %s" % round(up_probability*100, 1)
         )
