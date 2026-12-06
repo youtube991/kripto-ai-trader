@@ -2571,32 +2571,48 @@ def api_trades():
     with db() as c: rows=c.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 100").fetchall()
     return jsonify([dict(r) for r in rows])
 
+def _api_permission_disabled(value):
+    """Return True only when an exchange explicitly reports a permission as disabled."""
+    return value is False or value == 0 or str(value).strip().lower() in ("false", "0")
+
+
 @app.get("/api/binance/account")
 def binance_account_readonly():
-    """Read-only account connectivity check; never submits an order."""
+    """Read-only account check; reject keys that can trade or withdraw."""
     if not API_KEY or not API_SECRET:
         return jsonify({"ok": False, "message": "Binance API anahtarları sunucu ortamına eklenmemiş."}), 409
     try:
         balance = exchange().fetch_balance()
+        info = balance.get("info") if isinstance(balance, dict) else {}
+        info = info if isinstance(info, dict) else {}
+        can_trade = info.get("canTrade")
+        can_withdraw = info.get("canWithdraw")
+        permissions_known = can_trade is not None and can_withdraw is not None
+        permissions_safe = permissions_known and _api_permission_disabled(can_trade) and _api_permission_disabled(can_withdraw)
+        if not permissions_safe:
+            return jsonify({
+                "ok": False, "account_connected": True, "permissions_safe": False,
+                "can_trade": can_trade, "can_withdraw": can_withdraw,
+                "message": "API bağlantısı var ancak salt-okunur güvenlik şartı doğrulanamadı. Alım-satım ve para çekme izinlerini kapatın; izin bilgileri eksikse anahtarı yeniden oluşturun."
+            }), 403
         usdt = balance.get("USDT") or {}
         return jsonify({
-            "ok": True,
-            "exchange": "Binance Spot",
-            "permissions_test": "read-only balance query",
+            "ok": True, "exchange": "Binance Spot", "permissions_test": "read-only balance query",
+            "permissions_safe": True, "can_trade": False, "can_withdraw": False,
             "usdt_free": float(usdt.get("free") or 0),
             "usdt_used": float(usdt.get("used") or 0),
             "usdt_total": float(usdt.get("total") or 0),
-            "account_connected": True,
-            "live_orders_enabled": False,
-            "note": "Bu uygulama sürümünde gerçek emir gönderimi kapalıdır."
+            "account_connected": True, "live_orders_enabled": False,
+            "note": "Alım-satım ve para çekme izinleri kapalı olarak doğrulandı. Gerçek emir gönderimi kapalıdır."
         })
     except Exception:
         log.exception("Binance salt-okunur hesap kontrolü başarısız")
         return jsonify({"ok": False, "message": "Binance bağlantısı doğrulanamadı. API izinlerini ve IP kısıtlamasını kontrol edin."}), 502
 
+
 @app.get("/api/binance-tr/account")
 def binance_tr_account_readonly():
-    """Read-only Binance TR account check; this route never submits orders."""
+    """Read-only Binance TR account check; reject trading or withdrawal permissions."""
     if not BINANCE_TR_API_KEY or not BINANCE_TR_API_SECRET:
         return jsonify({"ok": False, "message": "Binance TR API anahtarları sunucu ortamına eklenmemiş."}), 409
     try:
@@ -2614,6 +2630,16 @@ def binance_tr_account_readonly():
         if payload.get("code") != 0:
             raise RuntimeError("Binance TR API isteği başarısız")
         account = payload.get("data") or {}
+        can_trade = account.get("canTrade")
+        can_withdraw = account.get("canWithdraw")
+        permissions_known = can_trade is not None and can_withdraw is not None
+        permissions_safe = permissions_known and _api_permission_disabled(can_trade) and _api_permission_disabled(can_withdraw)
+        if not permissions_safe:
+            return jsonify({
+                "ok": False, "account_connected": True, "permissions_safe": False,
+                "can_trade": can_trade, "can_withdraw": can_withdraw,
+                "message": "Binance TR API bağlantısı var ancak alım-satım veya para çekme izninin kapalı olduğu doğrulanamadı. İki izni de kapatın."
+            }), 403
         assets = account.get("accountAssets") or []
         usdt = next((a for a in assets if a.get("asset") == "USDT"), {})
         try_asset = next((a for a in assets if a.get("asset") == "TRY"), {})
@@ -2621,14 +2647,15 @@ def binance_tr_account_readonly():
         try_free, try_locked = float(try_asset.get("free") or 0), float(try_asset.get("locked") or 0)
         return jsonify({
             "ok": True, "exchange": "Binance TR", "permissions_test": "read-only account query",
+            "permissions_safe": True, "can_trade": False, "can_withdraw": False,
             "usdt_free": usdt_free, "usdt_used": usdt_locked, "usdt_total": usdt_free + usdt_locked,
             "try_free": try_free, "try_used": try_locked, "try_total": try_free + try_locked,
             "account_connected": True, "live_orders_enabled": False,
-            "note": "Yalnızca hesap bilgisi okundu; emir gönderme özelliği kapalıdır."
+            "note": "Alım-satım ve para çekme izinleri kapalı olarak doğrulandı; emir gönderme özelliği kapalıdır."
         })
     except Exception:
         log.exception("Binance TR salt-okunur hesap kontrolü başarısız")
-        return jsonify({"ok": False, "message": "Binance TR bağlantısı doğrulanamadı. API anahtarını ve okuma iznini kontrol edin."}), 502
+        return jsonify({"ok": False, "message": "Binance TR bağlantısı doğrulanamadı. API anahtarını, okuma iznini ve IP kısıtlamasını kontrol edin."}), 502
 
 
 @app.get("/manifest.webmanifest")
