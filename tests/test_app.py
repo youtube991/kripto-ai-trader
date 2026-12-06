@@ -234,6 +234,17 @@ class AppSmokeTests(unittest.TestCase):
         self.assertGreaterEqual(trader.tr_api_backoff_until - __import__("time").monotonic(), 74)
 
 
+    def test_indicator_validation_rejects_malformed_candles(self):
+        candles = [[i, 100, 102, 99, 101, 10] for i in range(70)]
+        candles[30][2] = 98
+        with self.assertRaises(ValueError):
+            trader.indicators(candles)
+
+    def test_paper_entry_rejects_wait_consensus(self):
+        signal = {"symbol":"BTCUSDT","price":100,"score":95,"crash":False,
+                  "decision":"WAIT","indicators":{"atr_pct":1.0}}
+        self.assertFalse(trader.open_paper_trade(signal, "global"))
+
     def test_wilder_rsi_handles_rising_and_flat_markets(self):
         rising = trader.indicators([[i, 100+i, 101+i, 99+i, 100+i, 10] for i in range(70)])
         flat = trader.indicators([[i, 100, 101, 99, 100, 10] for i in range(70)])
