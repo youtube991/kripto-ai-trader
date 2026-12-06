@@ -74,11 +74,8 @@ class AppSmokeTests(unittest.TestCase):
              patch.object(trader, "exchange", return_value=account), \
              patch.object(trader, "_fetch_binance_api_key_restrictions", return_value={"enableReading": True, "enableWithdrawals": True, "enableInternalTransfer": False, "enableMargin": False, "enableFutures": False, "enableVanillaOptions": False, "enableSpotAndMarginTrading": False, "enablePortfolioMarginTrading": False, "permitsUniversalTransfer": False, "enableFixApiTrade": False, "ipRestrict": True}):
             response = trader.app.test_client().get("/api/binance/account", headers=headers)
-        self.assertEqual(response.status_code, 200)
-        payload = response.get_json()
-        self.assertIsNone(payload["permissions_safe"])
-        self.assertEqual(payload["account_can_trade"], 1)
-        self.assertEqual(payload["account_can_withdraw"], 0)
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(response.get_json()["permissions_safe"])
 
     def test_binance_tr_account_returns_balances_without_claiming_key_scope_verification(self):
         response_mock = Mock(status_code=200)
@@ -118,8 +115,11 @@ class AppSmokeTests(unittest.TestCase):
              patch.object(trader, "BINANCE_TR_API_SECRET", "test-tr-secret"), \
              patch.object(trader.requests, "get", return_value=response_mock):
             response = trader.app.test_client().get("/api/binance-tr/account", headers=headers)
-        self.assertEqual(response.status_code, 403)
-        self.assertFalse(response.get_json()["permissions_safe"])
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertIsNone(payload["permissions_safe"])
+        self.assertEqual(payload["account_can_trade"], 1)
+        self.assertEqual(payload["account_can_withdraw"], 0)
 
     def test_indicators_include_atr(self):
         candles = []
