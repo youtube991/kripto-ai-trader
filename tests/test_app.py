@@ -50,13 +50,16 @@ class AppSmokeTests(unittest.TestCase):
         }
         headers = {"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()}
         with patch.object(trader, "API_KEY", "test-key"), patch.object(trader, "API_SECRET", "test-secret"), \
-             patch.object(trader, "exchange", return_value=account):
+             patch.object(trader, "exchange", return_value=account), \
+             patch.object(trader, "_fetch_binance_api_key_restrictions", return_value={"enableReading": True, "enableWithdrawals": False, "enableInternalTransfer": False, "enableMargin": False, "enableFutures": False, "enableVanillaOptions": False, "enableSpotAndMarginTrading": False, "enablePortfolioMarginTrading": False, "permitsUniversalTransfer": False, "enableFixApiTrade": False, "ipRestrict": True}):
             response = trader.app.test_client().get("/api/binance/account", headers=headers)
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
         self.assertTrue(payload["permissions_safe"])
-        self.assertFalse(payload["can_trade"])
-        self.assertFalse(payload["can_withdraw"])
+        self.assertTrue(payload["permissions"]["read_enabled"])
+        self.assertFalse(payload["permissions"]["withdrawals_enabled"])
+        self.assertFalse(payload["permissions"]["spot_trading_enabled"])
+        self.assertTrue(payload["permissions"]["ip_restricted"])
         self.assertEqual(payload["usdt_total"], 14.0)
         self.assertFalse(payload["live_orders_enabled"])
 
@@ -68,12 +71,16 @@ class AppSmokeTests(unittest.TestCase):
         }
         headers = {"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()}
         with patch.object(trader, "API_KEY", "test-key"), patch.object(trader, "API_SECRET", "test-secret"), \
-             patch.object(trader, "exchange", return_value=account):
+             patch.object(trader, "exchange", return_value=account), \
+             patch.object(trader, "_fetch_binance_api_key_restrictions", return_value={"enableReading": True, "enableWithdrawals": True, "enableInternalTransfer": False, "enableMargin": False, "enableFutures": False, "enableVanillaOptions": False, "enableSpotAndMarginTrading": False, "enablePortfolioMarginTrading": False, "permitsUniversalTransfer": False, "enableFixApiTrade": False, "ipRestrict": True}):
             response = trader.app.test_client().get("/api/binance/account", headers=headers)
-        self.assertEqual(response.status_code, 403)
-        self.assertFalse(response.get_json()["permissions_safe"])
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertIsNone(payload["permissions_safe"])
+        self.assertEqual(payload["account_can_trade"], 1)
+        self.assertEqual(payload["account_can_withdraw"], 0)
 
-    def test_binance_tr_account_accepts_explicit_read_only_permissions(self):
+    def test_binance_tr_account_returns_balances_without_claiming_key_scope_verification(self):
         response_mock = Mock(status_code=200)
         response_mock.json.return_value = {
             "code": 0,
@@ -92,13 +99,16 @@ class AppSmokeTests(unittest.TestCase):
             response = trader.app.test_client().get("/api/binance-tr/account", headers=headers)
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
-        self.assertTrue(payload["permissions_safe"])
+        self.assertIsNone(payload["permissions_safe"])
+        self.assertFalse(payload["permissions_verified"])
+        self.assertEqual(payload["account_can_trade"], 0)
+        self.assertEqual(payload["account_can_withdraw"], 0)
         self.assertEqual(payload["usdt_total"], 4.0)
         self.assertEqual(payload["try_total"], 525.0)
         self.assertFalse(payload["live_orders_enabled"])
         self.assertEqual(mocked.call_args.kwargs["headers"]["X-MBX-APIKEY"], "test-tr-key")
 
-    def test_binance_tr_account_rejects_trade_or_withdraw_permission(self):
+    def test_binance_tr_account_capability_flags_are_not_misreported_as_api_key_scopes(self):
         response_mock = Mock(status_code=200)
         response_mock.json.return_value = {
             "code": 0, "data": {"canTrade": 1, "canWithdraw": 0, "accountAssets": []}
