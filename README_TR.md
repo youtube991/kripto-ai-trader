@@ -66,6 +66,9 @@ python -m unittest discover -s tests -v
 - `GET /api/test-orders/<order_id>` simülasyon emrinin durumunu getirir.
 - `POST /api/test-orders/<order_id>/cancel` yalnızca simülasyon emrini iptal eder.
 - Tekrarlanan `client_order_id` aynı emri döndürür; aynı kimliğin farklı emir içeriğiyle kullanılması reddedilir. Kısmi gerçekleşme ve kalan miktar korunur.
-- Emir defteri RAM'dedir; servis yeniden başladığında temizlenir. Bu nedenle bu modül gerçek emirlerde kullanılabilecek kalıcı idempotency veya hesap mutabakatı sağlamaz.
-- Gerçek emir gönderimi, borsa hesap bağlantısı, gerçek bakiye/işlem mutabakatı ve gerçek emir iptali bu aşamada hâlâ kapalıdır.
+- Emirler ve idempotency anahtarları mevcut settings key/value tablosunda simulated_order_ledger_v1 kaydı olarak saklanır; yeni tablo veya şema değişikliği yapılmaz. Servis yeniden başladığında emir defteri geri yüklenir.
+- POST /api/test-orders/<order_id>/fills ayrı gerçekleşme kayıtlarını ekler; fill_id tekrarları idempotenttir, miktar/fiyat adım hassasiyeti denetlenir ve ağırlıklı ortalama gerçekleşme fiyatı hesaplanır.
+- POST /api/test-orders/<order_id>/reconcile gönderilen gerçekleşme listesiyle yerel simülasyon defterini karşılaştırır; eksik, beklenmeyen veya değişmiş gerçekleşmeleri raporlar. Bu uç nokta borsaya bağlanmaz ve gerçek hesap mutabakatı değildir.
+- Gerçek Binance hesap mutabakatı için güvenli salt-okunur API bağlantısı ve gerçek borsa gerçekleşme kayıtları gerekir. Binance bağlantısı ertelendiği için bu işlem kapalıdır.
+- Gerçek emir gönderimi ve gerçek emir iptali kapalıdır.
 - Test: `python -m unittest discover -s tests -v`.
