@@ -867,6 +867,63 @@ class AppSmokeTests(unittest.TestCase):
                "price_points":[[now_ms-300000,0.9],[now_ms-60000,1.0]],"volume_buckets":[]}
         self.assertEqual(trader.evaluate_fast_radar({"STALEUSDT":stale},now_ms),([],[],[],[]))
 
+
+    def test_tr_secondary_collector_normalizes_binance_native_candles(self):
+        old_url, old_token = trader.TR_SECONDARY_DATA_SERVICE_URL, trader.TR_SECONDARY_DATA_SERVICE_TOKEN
+        try:
+            trader.TR_SECONDARY_DATA_SERVICE_URL = "https://tr-secondary.example"
+            trader.TR_SECONDARY_DATA_SERVICE_TOKEN = "secondary-test-token"
+            now_ms = int(__import__("time").time() * 1000)
+            current_open = (now_ms // 900000) * 900000
+            candles = [
+                [current_open - (60-i)*900000, "100", "101", "99", "100", "10",
+                 current_open - (59-i)*900000 - 1]
+                for i in range(60)
+            ]
+            response = Mock(status_code=200)
+            response.json.return_value = {"ok": True, "candles": candles}
+            with patch.object(trader.requests, "get", return_value=response) as mocked:
+                result = trader.get_tr_secondary_collector_klines("BTCTRY", "15m", 60)
+            self.assertEqual(len(trader.completed_market_klines(result)), 60)
+            self.assertTrue(mocked.call_args.args[0].endswith("/v1/tr-klines"))
+            self.assertEqual(mocked.call_args.kwargs["headers"]["Authorization"],
+                             "Bearer secondary-test-token")
+            self.assertEqual(trader.market_data_sources["BTCTRY"],
+                             "Binance TR (ikincil Frankfurt veri servisi)")
+        finally:
+            trader.TR_SECONDARY_DATA_SERVICE_URL = old_url
+            trader.TR_SECONDARY_DATA_SERVICE_TOKEN = old_token
+
+    def test_tr_scanner_uses_secondary_gateway_after_primary_collector_fails(self):
+        import time
+        old_symbols = set(trader.tr_ws_kline_symbols)
+        old_history = dict(trader.tr_ws_klines)
+        old_messages = dict(trader.tr_ws_kline_symbol_last_message_monotonic)
+        try:
+            trader.tr_ws_kline_symbols = {"BTCTRY"}
+            trader.tr_ws_klines.clear()
+            trader.tr_ws_kline_symbol_last_message_monotonic.clear()
+            now_ms = int(time.time() * 1000)
+            current_open = (now_ms // 900000) * 900000
+            candles = [
+                [current_open - (60-i)*900000, "100", "101", "99", "100", "10", True]
+                for i in range(60)
+            ]
+            with patch.object(trader, "get_tr_collector_klines",
+                              side_effect=RuntimeError("primary gateway HTTP 451")), \
+                 patch.object(trader, "get_tr_secondary_collector_klines",
+                              return_value=candles):
+                result = trader.get_binance_tr_klines("BTCTRY", "15m", 60)
+            self.assertEqual(len(trader.completed_market_klines(result)), 60)
+            self.assertEqual(result, candles)
+        finally:
+            trader.tr_ws_kline_symbols = old_symbols
+            trader.tr_ws_klines.clear()
+            trader.tr_ws_klines.update(old_history)
+            trader.tr_ws_kline_symbol_last_message_monotonic.clear()
+            trader.tr_ws_kline_symbol_last_message_monotonic.update(old_messages)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -1222,6 +1222,8 @@ def start_tr_kline_websocket():
 
 TR_DATA_SERVICE_URL = os.getenv("TR_DATA_SERVICE_URL", "").rstrip("/")
 TR_DATA_SERVICE_TOKEN = os.getenv("TR_DATA_SERVICE_TOKEN", "")
+TR_SECONDARY_DATA_SERVICE_URL = os.getenv("TR_SECONDARY_DATA_SERVICE_URL", "").rstrip("/")
+TR_SECONDARY_DATA_SERVICE_TOKEN = os.getenv("TR_SECONDARY_DATA_SERVICE_TOKEN", "")
 GLOBAL_DATA_SERVICE_URL = os.getenv("GLOBAL_DATA_SERVICE_URL", "").rstrip("/")
 GLOBAL_DATA_SERVICE_TOKEN = os.getenv("GLOBAL_DATA_SERVICE_TOKEN", "")
 
@@ -1307,6 +1309,39 @@ def get_tr_collector_klines(symbol, interval="15m", limit=120):
     return candles
 
 
+def get_tr_secondary_collector_klines(symbol, interval="15m", limit=120):
+    """Use the isolated secondary Frankfurt gateway for Binance TR-native candles."""
+    if not TR_SECONDARY_DATA_SERVICE_URL or not TR_SECONDARY_DATA_SERVICE_TOKEN:
+        return None
+    market_symbol = str(symbol).replace("_", "").upper()
+    response = requests.get(
+        TR_SECONDARY_DATA_SERVICE_URL + "/v1/tr-klines",
+        params={"symbol": market_symbol, "interval": interval,
+                "limit": min(120, max(1, int(limit)))},
+        headers={"Authorization": "Bearer " + TR_SECONDARY_DATA_SERVICE_TOKEN},
+        timeout=18,
+    )
+    if response.status_code != 200:
+        try:
+            detail = response.json()
+        except Exception:
+            detail = (getattr(response, "text", "") or "")[:160]
+        raise RuntimeError(
+            f"İkincil Binance TR veri servisi HTTP {response.status_code}: {str(detail)[:180]}"
+        )
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        raise RuntimeError("İkincil Binance TR veri servisi geçerli yanıt vermedi.")
+    candles = normalize_market_klines(payload.get("candles") or [],
+                                      "Binance TR Secondary Collector", interval)
+    if interval == "15m" and len(completed_market_klines(candles)) < 60:
+        raise RuntimeError("İkincil Binance TR servisi 60 kapanmış mum eşiğini sağlayamadı.")
+    market_data_sources[market_symbol] = "Binance TR (ikincil Frankfurt veri servisi)"
+    log.info("Binance TR mumları ikincil Frankfurt servisinden alındı: %s · %s mum.",
+             market_symbol, len(completed_market_klines(candles)))
+    return candles
+
+
 def get_binance_tr_klines(symbol, interval="15m", limit=120):
     """Prefer fresh native candles; fall back through the collector to paced direct REST."""
     global tr_api_last_call, tr_api_backoff_until
@@ -1367,6 +1402,16 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
             except Exception as collector_error:
                 log.warning("Bağımsız Binance TR veri servisi kullanılamadı (%s): %s",
                             market_symbol, str(collector_error)[:160])
+            # Also try the secondary source when the primary collector is not configured.
+            try:
+                secondary_candles = get_tr_secondary_collector_klines(
+                    market_symbol, interval, limit
+                )
+                if secondary_candles:
+                    return validate_15m_history(secondary_candles, "ikincil Frankfurt servisi")
+            except Exception as secondary_error:
+                log.warning("İkincil Binance TR Frankfurt servisi kullanılamadı (%s): %s",
+                            market_symbol, str(secondary_error)[:160])
     else:
         try:
             collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
@@ -1375,6 +1420,15 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
         except Exception as collector_error:
             log.warning("Bağımsız Binance TR veri servisi başarısız (%s): %s",
                         market_symbol, str(collector_error)[:160])
+        try:
+            secondary_candles = get_tr_secondary_collector_klines(
+                market_symbol, interval, limit
+            )
+            if secondary_candles:
+                return secondary_candles
+        except Exception as secondary_error:
+            log.warning("İkincil Binance TR Frankfurt servisi başarısız (%s): %s",
+                        market_symbol, str(secondary_error)[:160])
 
     with tr_klines_cache_lock:
         cached = tr_klines_cache.get(cache_key)
