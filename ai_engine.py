@@ -159,14 +159,23 @@ def _load_model():
 
 def model_status():
     model = _load_model()
+    trained_at = datetime.fromtimestamp(os.path.getmtime(MODEL_PATH), timezone.utc) if model else None
+    age_hours = max(0.0, (datetime.now(timezone.utc) - trained_at).total_seconds() / 3600.0) if trained_at else None
+    max_age_hours = max(1.0, float(os.getenv("AI_MODEL_MAX_AGE_HOURS", "168")))
+    stale = bool(model and age_hours is not None and age_hours > max_age_hours)
     return {
         "ready": model is not None,
         "model": "LightGBM",
         "model_path": MODEL_PATH,
-        "trained_at": datetime.fromtimestamp(os.path.getmtime(MODEL_PATH), timezone.utc).isoformat() if model else None,
+        "trained_at": trained_at.isoformat() if trained_at else None,
+        "age_hours": round(age_hours, 1) if age_hours is not None else None,
+        "max_age_hours": max_age_hours,
+        "stale": stale,
+        "freshness": "STALE" if stale else ("FRESH" if model else "NOT_TRAINED"),
         "llama_configured": bool(os.getenv("OLLAMA_BASE_URL")),
         "llama_model": os.getenv("OLLAMA_MODEL", "llama3.2:3b"),
         "min_up_confidence": float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60")),
+        "min_up_margin": float(os.getenv("AI_MIN_UP_MARGIN", "0.12")),
         "backtest_round_trip_cost_pct": float(os.getenv("AI_ROUND_TRIP_COST_PCT", "0.30")),
         "persistence_note": "Model dosyası bu sunucunun geçici diskinde; yeniden başlatmada kaybolabilir." if model else "Henüz eğitilmiş model yok.",
     }
@@ -177,24 +186,35 @@ def predict_market(candles):
     if model is None:
         return None
     try:
-        vector = feature_vector(candles)
-        probabilities = model.predict([vector])
-        values = probabilities[0] if len(probabilities) else []
-        if len(values) != 3:
+        status = model_status()
+        if status["stale"]:
             return None
-        probs = {LABEL_NAMES[i]: round(float(values[i]), 4) for i in range(3)}
-        up, down = probs["UP"], probs["DOWN"]
-        confidence = max(float(v) for v in values)
+        vector = feature_vector(candles)
+        raw = model.predict([vector])
+        values = [float(value) for value in raw[0]] if len(raw) else []
+        if len(values) != 3 or not all(__import__("math").isfinite(value) and 0.0 <= value <= 1.0 for value in values):
+            return None
+        total = sum(values)
+        if total <= 0 or abs(total - 1.0) > 0.05:
+            return None
+        values = [value / total for value in values]
+        probs = {LABEL_NAMES[i]: round(values[i], 4) for i in range(3)}
+        up, sideways, down = values[2], values[1], values[0]
+        confidence = max(values)
         min_confidence = float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60"))
+        min_margin = max(0.0, min(1.0, float(os.getenv("AI_MIN_UP_MARGIN", "0.12"))))
         decision = (
-            "BUY" if up >= min_confidence and up - down >= 0.25 and confidence >= min_confidence
-            else ("AVOID" if down >= 0.60 and down - up >= 0.25 else "WAIT")
+            "BUY" if up >= min_confidence and up - max(down, sideways) >= min_margin
+            else ("AVOID" if down >= 0.60 and down - max(up, sideways) >= min_margin
+                  else "WAIT")
         )
         return {
             "decision": decision,
             "class": LABEL_NAMES[max(range(3), key=lambda i: values[i])],
-            "confidence": round(max(float(v) for v in values), 4),
+            "confidence": round(confidence, 4),
             "probabilities": probs,
+            "margin": round(max(up, down) - max(sideways, min(up, down)), 4),
+            "model_freshness": status["freshness"],
             "horizon": "1 saat",
             "model": "LightGBM",
         }
