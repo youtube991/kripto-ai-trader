@@ -29,6 +29,16 @@ class AIEngineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ai_engine.feature_vector(make_candles(40))
 
+    def test_candle_validation_rejects_bad_ohlc_and_duplicate_times(self):
+        malformed = make_candles(70)
+        malformed[20][2] = malformed[20][3] - 1
+        with self.assertRaises(ValueError):
+            ai_engine.feature_vector(malformed)
+        duplicated = make_candles(70)
+        duplicated[20][0] = duplicated[19][0]
+        with self.assertRaises(ValueError):
+            ai_engine.feature_vector(duplicated)
+
     def test_training_rows_are_chronologically_sorted(self):
         candles = make_candles(240)
         samples = ai_engine.build_training_rows([("TESTUSDT", candles)], horizon=4, step=2)
@@ -36,6 +46,7 @@ class AIEngineTests(unittest.TestCase):
         timestamps = [row[0] for row in samples]
         self.assertEqual(timestamps, sorted(timestamps))
         self.assertTrue(all(row[2] in (0, 1, 2) for row in samples))
+        self.assertTrue(all(len(row) == 4 and math.isfinite(row[3]) for row in samples))
 
     def test_model_status_is_not_ready_without_model_file(self):
         with patch.object(ai_engine, "MODEL_PATH", "/tmp/kripto-ai-test-model-does-not-exist.txt"):
