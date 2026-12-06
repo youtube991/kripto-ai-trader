@@ -1963,8 +1963,7 @@ def activate_loss_cooldown(exchange_name, quote_asset, threshold=3, minutes=60):
         set_setting(f"risk_cooldown_until_{exchange_name}_{quote_asset}", until.isoformat())
         log.warning("Risk cooldown activated for %s/%s after %s consecutive losses",
                     exchange_name, quote_asset, threshold)
-    elif rows and float(rows[0]["pnl"] or 0) > 0:
-        set_setting(f"risk_cooldown_until_{exchange_name}_{quote_asset}", "")
+    # A profitable close does not bypass an already active cooldown; expiry is time-based.
 
 
 def open_paper_trade(signal, exchange_name="global"):
