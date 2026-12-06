@@ -6,6 +6,7 @@ from flask import Flask, jsonify, request, render_template, redirect, url_for, s
 import requests
 import ai_engine
 import opportunity_engine
+import simulated_order_engine
 
 try:
     import websocket
@@ -2681,6 +2682,46 @@ def binance_tr_account_readonly():
     except Exception:
         log.exception("Binance TR salt-okunur hesap kontrolü başarısız")
         return jsonify({"ok": False, "message": "Binance TR bağlantısı doğrulanamadı. API anahtarını ve okuma iznini kontrol edin."}), 502
+
+
+@app.post("/api/test-orders/simulate")
+def simulate_test_order():
+    """Create an in-memory simulated order only; this route cannot call an exchange."""
+    try:
+        filters = json.loads(request.form.get("filters", "{}"))
+        order = simulated_order_engine.engine.submit(
+            client_order_id=request.form.get("client_order_id", ""),
+            symbol=request.form.get("symbol", ""),
+            side=request.form.get("side", ""),
+            quantity=request.form.get("quantity", ""),
+            price=request.form.get("price", ""),
+            filters=filters,
+            fill_ratio=request.form.get("fill_ratio", "1"),
+        )
+        return jsonify({"ok": True, "order": order,
+                        "message": "Yalnızca bellek içi simülasyon; borsaya istek gönderilmedi."})
+    except simulated_order_engine.IdempotencyConflict as exc:
+        return jsonify({"ok": False, "message": str(exc), "simulated": True}), 409
+    except (simulated_order_engine.OrderValidationError, TypeError, json.JSONDecodeError) as exc:
+        return jsonify({"ok": False, "message": str(exc), "simulated": True}), 400
+
+
+@app.get("/api/test-orders/<order_id>")
+def get_test_order(order_id):
+    order = simulated_order_engine.engine.get(order_id)
+    if not order:
+        return jsonify({"ok": False, "message": "Simülasyon emri bulunamadı."}), 404
+    return jsonify({"ok": True, "order": order, "simulated": True})
+
+
+@app.post("/api/test-orders/<order_id>/cancel")
+def cancel_test_order(order_id):
+    try:
+        order = simulated_order_engine.engine.cancel(order_id)
+        return jsonify({"ok": True, "order": order,
+                        "message": "Simülasyon emri iptal edildi; borsaya istek gönderilmedi."})
+    except simulated_order_engine.OrderValidationError as exc:
+        return jsonify({"ok": False, "message": str(exc), "simulated": True}), 409
 
 
 @app.get("/manifest.webmanifest")
