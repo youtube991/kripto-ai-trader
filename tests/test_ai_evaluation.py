@@ -1,5 +1,5 @@
 import unittest
-from ai_evaluation import evaluate_predictions
+from ai_evaluation import evaluate_predictions, summarize_dataset
 
 class AIEvaluationTests(unittest.TestCase):
     def test_fee_aware_backtest_reports_metrics_and_qualifies_only_with_edge(self):
@@ -26,6 +26,20 @@ class AIEvaluationTests(unittest.TestCase):
         result = evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60)
         self.assertLess(result["backtest"]["net_return_pct"], 0)
         self.assertFalse(result["backtest"]["qualified"])
+
+    def test_dataset_audit_reports_symbols_time_span_and_split_balance(self):
+        samples = [
+            (0, [], 0, -0.01, "BTCUSDT"),
+            (3600000, [], 1, 0.0, "ETHUSDT"),
+            (7200000, [], 2, 0.01, "BTCUSDT"),
+        ]
+        audit = summarize_dataset(samples, {"train": samples[:2], "test": samples[2:]})
+        self.assertEqual(audit["samples"], 3)
+        self.assertEqual(audit["symbols_count"], 2)
+        self.assertEqual(audit["time_span_hours"], 2.0)
+        self.assertEqual(audit["classes"], {"DOWN": 1, "SIDEWAYS": 1, "UP": 1})
+        self.assertEqual(audit["splits"]["test"]["class_counts"]["UP"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
