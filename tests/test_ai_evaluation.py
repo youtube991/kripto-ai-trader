@@ -3,7 +3,7 @@ from ai_evaluation import evaluate_predictions
 
 class AIEvaluationTests(unittest.TestCase):
     def test_fee_aware_backtest_reports_metrics_and_qualifies_only_with_edge(self):
-        samples = [(i, [], 2, 0.01) for i in range(12)]
+        samples = [(i * 3600000, [], 2, 0.01) for i in range(12)]
         predictions = [[0.10, 0.10, 0.80] for _ in samples]
         result = evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60)
         self.assertEqual(result["backtest"]["trades"], 12)
@@ -14,14 +14,14 @@ class AIEvaluationTests(unittest.TestCase):
         self.assertIn("confusion_matrix", result)
 
     def test_low_confidence_predictions_stay_out_of_backtest(self):
-        samples = [(i, [], 2, 0.02) for i in range(12)]
+        samples = [(i * 3600000, [], 2, 0.02) for i in range(12)]
         predictions = [[0.20, 0.45, 0.35] for _ in samples]
         result = evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60)
         self.assertEqual(result["backtest"]["trades"], 0)
         self.assertFalse(result["backtest"]["qualified"])
 
     def test_costs_can_turn_a_gross_win_into_a_net_loss(self):
-        samples = [(i, [], 2, 0.001) for i in range(12)]
+        samples = [(i * 3600000, [], 2, 0.001) for i in range(12)]
         predictions = [[0.10, 0.10, 0.80] for _ in samples]
         result = evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60)
         self.assertLess(result["backtest"]["net_return_pct"], 0)
