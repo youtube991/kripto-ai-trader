@@ -32,13 +32,15 @@ def summarize_dataset(samples, splits=None):
 
 
 def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_confidence=0.60):
+    if len(samples) != len(predictions):
+        raise ValueError("Örnek ve tahmin sayıları eşleşmeli")
     actual = [int(row[2]) for row in samples]
     predicted = [max(range(3), key=lambda i: values[i]) for values in predictions]
     accuracy = sum(a == p for a, p in zip(actual, predicted)) / max(1, len(actual))
     confusion = {str(i): {str(j): 0 for j in range(3)} for i in range(3)}
     for a, p in zip(actual, predicted):
         confusion[str(a)][str(p)] += 1
-    f1_values, recalls = [], []
+    f1_values, recalls, precisions = [], [], []
     for label in range(3):
         tp = confusion[str(label)][str(label)]
         support = sum(confusion[str(label)].values())
@@ -46,7 +48,10 @@ def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_con
         precision = tp / predicted_count if predicted_count else 0.0
         recall = tp / support if support else 0.0
         recalls.append(recall)
+        precisions.append(precision)
         f1_values.append(2 * precision * recall / (precision + recall) if precision + recall else 0.0)
+    majority_count = max((actual.count(label) for label in range(3)), default=0)
+    baseline_accuracy = majority_count / max(1, len(actual))
     equity = peak = 1.0
     max_drawdown = total_cost = gross_profit = gross_loss = 0.0
     returns = []
@@ -81,6 +86,10 @@ def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_con
     return {
         "test_accuracy": round(accuracy, 4),
         "macro_f1": round(sum(f1_values) / 3.0, 4),
+        "majority_baseline_accuracy": round(baseline_accuracy, 4),
+        "accuracy_lift_vs_baseline": round(accuracy - baseline_accuracy, 4),
+        "class_precision": {("DOWN", "SIDEWAYS", "UP")[i]: round(precisions[i], 4) for i in range(3)},
+        "signal_coverage": round(count / max(1, len(samples)), 4),
         "class_recall": {("DOWN", "SIDEWAYS", "UP")[i]: round(recalls[i], 4) for i in range(3)},
         "confusion_matrix": confusion,
         "backtest": {"trades": count, "win_rate": round(win_rate, 4), "net_return_pct": round(net_return, 3),
