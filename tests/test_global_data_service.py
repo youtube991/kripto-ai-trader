@@ -109,5 +109,44 @@ class GlobalDataGatewayTests(unittest.TestCase):
         self.assertGreaterEqual(gateway._cooldown_until - __import__("time").monotonic(), 74)
 
 
+
+    def test_btcturk_reference_endpoint_normalizes_completed_15m_candles(self):
+        gateway._btcturk_cache.clear()
+        gateway._btcturk_last_call = 0.0
+        now_ms = int(__import__("time").time() * 1000)
+        current_open = (now_ms // 900000) * 900000
+        timestamps = [(current_open // 1000) - (60-i)*900 for i in range(60)]
+        payload = {
+            "s": "ok", "t": timestamps,
+            "o": [100] * 60, "h": [102] * 60, "l": [99] * 60,
+            "c": [101] * 60, "v": [10] * 60,
+        }
+        response = Mock(status_code=200)
+        response.json.return_value = payload
+        with patch.object(gateway.requests, "get", return_value=response) as mocked:
+            result = gateway.app.test_client().get(
+                "/v1/btcturk-reference-klines?symbol=BTCTRY&interval=15m&limit=60",
+                headers=self.headers())
+        self.assertEqual(result.status_code, 200)
+        body = result.get_json()
+        self.assertTrue(body["reference_only"])
+        self.assertEqual(body["venue"], "BtcTurk")
+        self.assertEqual(body["count"], 60)
+        self.assertEqual(body["candles"][-1][4], "101.0")
+        self.assertEqual(body["candles"][-1][6], body["candles"][-1][0] + 899999)
+        mocked.assert_called_once()
+
+    def test_btcturk_reference_endpoint_rejects_non_15m_and_bad_symbols(self):
+        client = gateway.app.test_client()
+        bad_symbol = client.get(
+            "/v1/btcturk-reference-klines?symbol=STRY&interval=15m&limit=60",
+            headers=self.headers())
+        bad_interval = client.get(
+            "/v1/btcturk-reference-klines?symbol=BTCTRY&interval=5m&limit=60",
+            headers=self.headers())
+        self.assertEqual(bad_symbol.status_code, 400)
+        self.assertEqual(bad_interval.status_code, 400)
+
+
 if __name__ == "__main__":
     unittest.main()
