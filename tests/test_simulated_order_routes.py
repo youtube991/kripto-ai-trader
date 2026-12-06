@@ -189,6 +189,35 @@ class SimulatedOrderRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["order"]["price"], "65000.02")
 
+    def test_multiple_fill_endpoint_and_reconciliation(self):
+        created = self.post_form(
+            "/api/test-orders/simulate",
+            **self.valid_order(fill_ratio="0"),
+        ).get_json()["order"]
+        order_id = created["order_id"]
+        first = self.post_form(
+            f"/api/test-orders/{order_id}/fills",
+            fill_id="api-fill-1", quantity="0.004", price="64000",
+        )
+        self.assertEqual(first.status_code, 200)
+        second = self.post_form(
+            f"/api/test-orders/{order_id}/fills",
+            fill_id="api-fill-2", quantity="0.006", price="66000",
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.get_json()["order"]["status"], "FILLED")
+        fills = second.get_json()["order"]["fills"]
+        matched = self.post_form(
+            f"/api/test-orders/{order_id}/reconcile",
+            fills=json.dumps(fills),
+        )
+        self.assertTrue(matched.get_json()["reconciliation"]["matched"])
+        mismatch = self.post_form(
+            f"/api/test-orders/{order_id}/reconcile",
+            fills=json.dumps([{"fill_id":"unknown","quantity":"0.01","price":"65000"}]),
+        )
+        self.assertFalse(mismatch.get_json()["reconciliation"]["matched"])
+
     def test_filled_and_already_canceled_orders_cannot_be_canceled_again(self):
         filled = self.post_form(
             "/api/test-orders/simulate",
