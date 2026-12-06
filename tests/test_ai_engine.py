@@ -46,7 +46,7 @@ class AIEngineTests(unittest.TestCase):
         timestamps = [row[0] for row in samples]
         self.assertEqual(timestamps, sorted(timestamps))
         self.assertTrue(all(row[2] in (0, 1, 2) for row in samples))
-        self.assertTrue(all(len(row) == 4 and math.isfinite(row[3]) for row in samples))
+        self.assertTrue(all(len(row) == 5 and math.isfinite(row[3]) and row[4] == "TESTUSDT" for row in samples))
 
     def test_model_status_is_not_ready_without_model_file(self):
         with patch.object(ai_engine, "MODEL_PATH", "/tmp/kripto-ai-test-model-does-not-exist.txt"):
