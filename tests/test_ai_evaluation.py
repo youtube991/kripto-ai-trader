@@ -20,6 +20,14 @@ class AIEvaluationTests(unittest.TestCase):
         self.assertEqual(result["backtest"]["trades"], 0)
         self.assertFalse(result["backtest"]["qualified"])
 
+    def test_sideways_probability_blocks_weak_up_signal(self):
+        samples = [(i * 3600000, [], 2, 0.02, "BTCUSDT") for i in range(12)]
+        predictions = [[0.05, 0.34, 0.61] for _ in samples]
+        result = evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20,
+                                      min_confidence=0.60, min_up_margin=0.30)
+        self.assertEqual(result["backtest"]["trades"], 0)
+        self.assertFalse(result["backtest"]["qualified"])
+
     def test_costs_can_turn_a_gross_win_into_a_net_loss(self):
         samples = [(i * 3600000, [], 2, 0.001) for i in range(12)]
         predictions = [[0.10, 0.10, 0.80] for _ in samples]
