@@ -1312,7 +1312,7 @@ def get_btcturk_reference_klines(symbol, interval="15m", limit=120):
     if interval != "15m" or not TR_DATA_SERVICE_URL or not TR_DATA_SERVICE_TOKEN:
         return None
     market_symbol = str(symbol).replace("_", "").upper()
-    if not market_symbol.isalnum() or len(market_symbol) < 5:
+    if not market_symbol.isalnum() or len(market_symbol) < 4:
         return None
     payload = _market_gateway_get(
         TR_DATA_SERVICE_URL + "/v1/btcturk-reference-klines",
@@ -1335,7 +1335,7 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
     """Prefer fresh native candles; fall back through the collector to paced direct REST."""
     global tr_api_last_call, tr_api_backoff_until
     market_symbol = str(symbol).replace("_", "").upper()
-    if not market_symbol.isalnum() or len(market_symbol) < 5:
+    if not market_symbol.isalnum() or len(market_symbol) < 4:
         raise RuntimeError(f"Geçersiz Binance TR paritesi: {market_symbol or 'boş'}.")
     cache_key = (market_symbol, interval, int(limit))
     current = time.monotonic()
