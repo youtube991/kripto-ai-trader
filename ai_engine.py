@@ -202,7 +202,7 @@ def predict_market(candles):
         up, sideways, down = values[2], values[1], values[0]
         confidence = max(values)
         min_confidence = float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60"))
-        min_margin = max(0.0, min(1.0, float(os.getenv("AI_MIN_UP_MARGIN", "0.12"))))
+        min_margin = max(0.0, min(1.0, float(os.getenv("AI_MIN_UP_MARGIN", "0.25"))))
         decision = (
             "BUY" if up >= min_confidence and up - max(down, sideways) >= min_margin
             else ("AVOID" if down >= 0.60 and down - max(up, sideways) >= min_margin
