@@ -29,12 +29,39 @@ def _ema(values, period):
     return result
 
 
+
+def validate_candles(candles, min_rows=55):
+    """Reject malformed OHLCV history before indicators or ML features are calculated."""
+    import math
+    if not isinstance(candles, (list, tuple)) or len(candles) < min_rows:
+        raise ValueError(f"En az {min_rows} kapanmış mum gerekli")
+    previous_timestamp = None
+    validated = []
+    for row in candles:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            raise ValueError("OHLCV mum satırı geçersiz")
+        try:
+            timestamp = int(row[0])
+            open_price, high, low, close, volume = (float(row[i]) for i in range(1, 6))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("OHLCV mumunda sayısal olmayan alan var") from exc
+        values = (open_price, high, low, close, volume)
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("OHLCV mumunda sonlu olmayan değer var")
+        if min(open_price, high, low, close) <= 0 or volume < 0:
+            raise ValueError("OHLCV fiyatı veya hacmi geçersiz")
+        if high < max(open_price, close, low) or low > min(open_price, close, high):
+            raise ValueError("OHLCV mumunun high/low sınırları tutarsız")
+        if previous_timestamp is not None and timestamp <= previous_timestamp:
+            raise ValueError("Mum zamanları artan sırada ve benzersiz olmalı")
+        previous_timestamp = timestamp
+        validated.append(row)
+    return validated
+
 def feature_vector(candles, end_index=None):
     """Create features using candles available at the decision timestamp only."""
     end = len(candles) if end_index is None else min(len(candles), end_index + 1)
-    rows = candles[:end]
-    if len(rows) < 55:
-        raise ValueError("En az 55 kapanmış mum gerekli")
+    rows = validate_candles(candles[:end], min_rows=55)
     closes = [float(row[4]) for row in rows]
     highs = [float(row[2]) for row in rows]
     lows = [float(row[3]) for row in rows]
@@ -88,7 +115,9 @@ def build_training_rows(candle_sets, horizon=4, step=3):
     """Return timestamp-sorted samples; future candles are used only for labels."""
     samples = []
     for symbol, candles in candle_sets:
-        if len(candles) < 100:
+        try:
+            candles = validate_candles(candles, min_rows=100)
+        except ValueError:
             continue
         for index in range(55, len(candles)-horizon, step):
             try:
@@ -100,7 +129,7 @@ def build_training_rows(candle_sets, horizon=4, step=3):
                 forward_return = future/current - 1.0
                 label = 2 if forward_return >= LABEL_THRESHOLDS[1] else (0 if forward_return <= LABEL_THRESHOLDS[0] else 1)
                 timestamp = int(candles[index][0]) if candles[index][0] is not None else index
-                samples.append((timestamp, features, label))
+                samples.append((timestamp, features, label, forward_return))
             except (ValueError, TypeError, IndexError, ZeroDivisionError):
                 continue
     samples.sort(key=lambda item: item[0])
