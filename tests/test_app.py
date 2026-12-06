@@ -927,3 +927,29 @@ class AppSmokeTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+    def test_emergency_stop_blocks_new_paper_entries(self):
+        original_mode = trader.state["mode"]
+        trader.state["mode"] = "paper"
+        try:
+            with patch.object(trader, "setting", return_value="1"):
+                self.assertFalse(trader.open_paper_trade({"symbol":"BTCUSDT","price":100}, "global"))
+        finally:
+            trader.state["mode"] = original_mode
+
+    def test_consecutive_loss_cooldown_fails_closed_when_timestamp_is_invalid(self):
+        with patch.object(trader, "setting", return_value="not-a-timestamp"):
+            self.assertTrue(trader.risk_cooldown_active("global", "USDT"))
+
+    def test_consecutive_loss_cooldown_recognizes_future_expiry(self):
+        from datetime import datetime, timezone, timedelta
+        expiry = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()
+        with patch.object(trader, "setting", return_value=expiry):
+            self.assertTrue(trader.risk_cooldown_active("global", "USDT"))
+
+    def test_consecutive_loss_cooldown_allows_expired_timestamp(self):
+        from datetime import datetime, timezone, timedelta
+        expiry = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+        with patch.object(trader, "setting", return_value=expiry):
+            self.assertFalse(trader.risk_cooldown_active("global", "USDT"))
