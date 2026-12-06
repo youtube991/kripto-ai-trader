@@ -8,7 +8,33 @@
 <form method="post" action="/ai/train"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><button type="submit" {% if ai_training.running %}disabled{% endif %}>{{'Eğitim sürüyor…' if ai_training.running else 'AI modelini eğit / yeniden eğit'}}</button></form>
 {% if ai_training.running %}<p class="muted">Eğitim arka planda devam ediyor. Birkaç dakika sürebilir.</p>{% endif %}
 {% if ai_training.error %}<p class="bad">Son eğitim hatası: {{ai_training.error}}</p>{% endif %}
-{% if ai_training.result %}<p class="good">Eğitim tamamlandı · {{ai_training.result.samples}} örnek · Test doğruluğu: %{{(ai_training.result.test_accuracy*100)|round(1)}} · En iyi tur: {{ai_training.result.best_iteration}}</p><small class="muted">Test doğruluğu kâr garantisi değildir; işlem maliyeti ve farklı piyasa koşulları ayrıca test edilmelidir.</small>{% endif %}
+{% if ai_status.ready %}<p class="muted">Model güncelliği: <span class="pill">{{'ESKİ / YENİDEN EĞİTİM GEREKLİ' if ai_status.stale else 'GÜNCEL'}}</span> · Yaş: {{ai_status.age_hours if ai_status.age_hours is not none else '—'}} saat · Sınır: {{ai_status.max_age_hours}} saat</p>{% endif %}
+{% if ai_training.result %}
+<p class="good">Eğitim tamamlandı · {{ai_training.result.samples}} örnek · Test doğruluğu: %{{(ai_training.result.test_accuracy*100)|round(1)}} · Macro F1: {{ai_training.result.macro_f1}} · En iyi tur: {{ai_training.result.best_iteration}}</p>
+<div class="grid">
+<div><small>Test sinyali kapsamı</small><div class="metric">%{{(ai_training.result.signal_coverage*100)|round(1)}}</div></div>
+<div><small>Net getiri (maliyet sonrası)</small><div class="metric">%{{ai_training.result.backtest.net_return_pct}}</div></div>
+<div><small>Kazanma oranı</small><div class="metric">%{{(ai_training.result.backtest.win_rate*100)|round(1)}}</div></div>
+<div><small>Profit factor</small><div class="metric">{{ai_training.result.backtest.profit_factor}}</div></div>
+</div>
+<p class="muted">Test işlemi: {{ai_training.result.backtest.trades}} · Maksimum düşüş: %{{ai_training.result.backtest.max_drawdown_pct}} · Çoğunluk sınıfı baz çizgisi: %{{(ai_training.result.majority_baseline_accuracy*100)|round(1)}} · Baz çizgisine fark: {{ai_training.result.accuracy_lift_vs_baseline}}</p>
+{% if ai_training.result.dataset_audit %}
+<h4>Eğitim veri seti denetimi</h4>
+<p class="muted">Toplam {{ai_training.result.dataset_audit.samples}} örnek · {{ai_training.result.dataset_audit.symbols_count}} parite · {{ai_training.result.dataset_audit.time_span_hours}} saatlik geçmiş</p>
+<p class="muted">Sınıf dağılımı — DOWN: {{ai_training.result.dataset_audit.classes.DOWN}}, SIDEWAYS: {{ai_training.result.dataset_audit.classes.SIDEWAYS}}, UP: {{ai_training.result.dataset_audit.classes.UP}}</p>
+<p class="muted">Kullanılan pariteler: {{ai_training.result.dataset_audit.symbols|join(', ')}}</p>
+{% for split_name, split in ai_training.result.dataset_audit.splits.items() %}
+<p class="muted">{{split_name|upper}}: {{split.samples}} örnek · DOWN {{split.class_counts.DOWN}} / SIDEWAYS {{split.class_counts.SIDEWAYS}} / UP {{split.class_counts.UP}}</p>
+{% endfor %}
+{% endif %}
+<h4>Çok zamanlı sinyal performansı</h4>
+<div class="scroll"><table><thead><tr><th>Vade</th><th>Test işlemi</th><th>Kazanma oranı</th><th>Net getiri</th><th>Max düşüş</th><th>Profit factor</th></tr></thead><tbody>
+{% for horizon_name, horizon in ai_training.result.horizon_backtests.items() %}
+<tr><td>{{horizon_name}}</td><td>{{horizon.trades}}</td><td>%{{(horizon.win_rate*100)|round(1)}}</td><td>%{{horizon.net_return_pct}}</td><td>%{{horizon.max_drawdown_pct}}</td><td>{{horizon.profit_factor}}</td></tr>
+{% endfor %}
+</tbody></table></div>
+<small class="muted">Bunlar aynı holdout sinyallerinin geçmiş 1/4/8/24 saatlik sonuçlarıdır; canlı ileriye dönük başarı oranı değildir. Geçmiş performans gelecekteki getiriyi garanti etmez.</small>
+{% endif %}
 <form method="post" action="/ai/explain"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><input name="symbol" placeholder="Örn. BTCUSDT (tarama listesinden)" style="padding:10px;background:#26364e;color:#fff;border:1px solid #52647d;border-radius:8px"><button type="submit" {% if not ai_status.llama_configured %}disabled{% endif %}>Llama ile sinyali yorumla</button></form>
 <small class="muted">Llama bağlantısı Render ortamına ayrıca güvenli bir Ollama adresi tanımlandığında çalışır. Bu panel gerçek emir göndermez.</small></section>
 <section class="card" id="binance-account-panel"><h3>🔐 Borsa hesabı bağlantısı</h3>

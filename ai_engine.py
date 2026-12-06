@@ -114,25 +114,31 @@ def feature_vector(candles, end_index=None):
     ]
 
 
-def build_training_rows(candle_sets, horizon=4, step=3):
-    """Return timestamp-sorted samples; future candles are used only for labels."""
+def build_training_rows(candle_sets, horizon=4, step=3, evaluation_horizons=(4, 16, 32, 96)):
+    """Build 1h labels plus independent 1h/4h/8h/24h forward returns for holdout analysis."""
     samples = []
+    horizons = sorted({int(horizon), *(int(value) for value in evaluation_horizons if int(value) > 0)})
+    max_horizon = max(horizons)
+    horizon_names = {4: "1h", 16: "4h", 32: "8h", 96: "24h"}
     for symbol, candles in candle_sets:
         try:
             candles = validate_candles(candles, min_rows=100)
         except ValueError:
             continue
-        for index in range(55, len(candles)-horizon, step):
+        for index in range(55, len(candles)-max_horizon, step):
             try:
                 features = feature_vector(candles, index)
                 current = float(candles[index][4])
-                future = float(candles[index+horizon][4])
                 if current <= 0:
                     continue
-                forward_return = future/current - 1.0
+                forward_returns = {}
+                for bars in horizons:
+                    future = float(candles[index+bars][4])
+                    forward_returns[horizon_names.get(bars, f"{bars}x15m")] = future/current - 1.0
+                forward_return = forward_returns[horizon_names.get(int(horizon), f"{int(horizon)}x15m")]
                 label = 2 if forward_return >= LABEL_THRESHOLDS[1] else (0 if forward_return <= LABEL_THRESHOLDS[0] else 1)
                 timestamp = int(candles[index][0]) if candles[index][0] is not None else index
-                samples.append((timestamp, features, label, forward_return, symbol))
+                samples.append((timestamp, features, label, forward_return, symbol, forward_returns))
             except (ValueError, TypeError, IndexError, ZeroDivisionError):
                 continue
     samples.sort(key=lambda item: item[0])
@@ -159,14 +165,23 @@ def _load_model():
 
 def model_status():
     model = _load_model()
+    trained_at = datetime.fromtimestamp(os.path.getmtime(MODEL_PATH), timezone.utc) if model else None
+    age_hours = max(0.0, (datetime.now(timezone.utc) - trained_at).total_seconds() / 3600.0) if trained_at else None
+    max_age_hours = max(1.0, float(os.getenv("AI_MODEL_MAX_AGE_HOURS", "168")))
+    stale = bool(model and age_hours is not None and age_hours > max_age_hours)
     return {
         "ready": model is not None,
         "model": "LightGBM",
         "model_path": MODEL_PATH,
-        "trained_at": datetime.fromtimestamp(os.path.getmtime(MODEL_PATH), timezone.utc).isoformat() if model else None,
+        "trained_at": trained_at.isoformat() if trained_at else None,
+        "age_hours": round(age_hours, 1) if age_hours is not None else None,
+        "max_age_hours": max_age_hours,
+        "stale": stale,
+        "freshness": "STALE" if stale else ("FRESH" if model else "NOT_TRAINED"),
         "llama_configured": bool(os.getenv("OLLAMA_BASE_URL")),
         "llama_model": os.getenv("OLLAMA_MODEL", "llama3.2:3b"),
         "min_up_confidence": float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60")),
+        "min_up_margin": float(os.getenv("AI_MIN_UP_MARGIN", "0.25")),
         "backtest_round_trip_cost_pct": float(os.getenv("AI_ROUND_TRIP_COST_PCT", "0.30")),
         "persistence_note": "Model dosyası bu sunucunun geçici diskinde; yeniden başlatmada kaybolabilir." if model else "Henüz eğitilmiş model yok.",
     }
@@ -177,24 +192,35 @@ def predict_market(candles):
     if model is None:
         return None
     try:
-        vector = feature_vector(candles)
-        probabilities = model.predict([vector])
-        values = probabilities[0] if len(probabilities) else []
-        if len(values) != 3:
+        status = model_status()
+        if status["stale"]:
             return None
-        probs = {LABEL_NAMES[i]: round(float(values[i]), 4) for i in range(3)}
-        up, down = probs["UP"], probs["DOWN"]
-        confidence = max(float(v) for v in values)
+        vector = feature_vector(candles)
+        raw = model.predict([vector])
+        values = [float(value) for value in raw[0]] if len(raw) else []
+        if len(values) != 3 or not all(__import__("math").isfinite(value) and 0.0 <= value <= 1.0 for value in values):
+            return None
+        total = sum(values)
+        if total <= 0 or abs(total - 1.0) > 0.05:
+            return None
+        values = [value / total for value in values]
+        probs = {LABEL_NAMES[i]: round(values[i], 4) for i in range(3)}
+        up, sideways, down = values[2], values[1], values[0]
+        confidence = max(values)
         min_confidence = float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60"))
+        min_margin = max(0.0, min(1.0, float(os.getenv("AI_MIN_UP_MARGIN", "0.25"))))
         decision = (
-            "BUY" if up >= min_confidence and up - down >= 0.25 and confidence >= min_confidence
-            else ("AVOID" if down >= 0.60 and down - up >= 0.25 else "WAIT")
+            "BUY" if up >= min_confidence and up - max(down, sideways) >= min_margin
+            else ("AVOID" if down >= 0.60 and down - max(up, sideways) >= min_margin
+                  else "WAIT")
         )
         return {
             "decision": decision,
             "class": LABEL_NAMES[max(range(3), key=lambda i: values[i])],
-            "confidence": round(max(float(v) for v in values), 4),
+            "confidence": round(confidence, 4),
             "probabilities": probs,
+            "margin": round(sorted(values)[-1] - sorted(values)[-2], 4),
+            "model_freshness": status["freshness"],
             "horizon": "1 saat",
             "model": "LightGBM",
         }
@@ -243,7 +269,8 @@ def train_model(samples, model_path=None):
     predictions = model.predict(x_test, num_iteration=model.best_iteration)
     cost_pct = float(os.getenv("AI_ROUND_TRIP_COST_PCT", "0.30"))
     min_confidence = float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60"))
-    metrics = evaluate_predictions(test, predictions, cost_pct, min_confidence)
+    min_up_margin = float(os.getenv("AI_MIN_UP_MARGIN", "0.25"))
+    metrics = evaluate_predictions(test, predictions, cost_pct, min_confidence, min_up_margin)
     backtest = metrics["backtest"]
     if not backtest["qualified"]:
         raise ValueError(

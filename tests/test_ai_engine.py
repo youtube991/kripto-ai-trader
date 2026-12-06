@@ -40,13 +40,43 @@ class AIEngineTests(unittest.TestCase):
             ai_engine.feature_vector(duplicated)
 
     def test_training_rows_are_chronologically_sorted(self):
-        candles = make_candles(240)
+        candles = make_candles(320)
         samples = ai_engine.build_training_rows([("TESTUSDT", candles)], horizon=4, step=2)
         self.assertGreater(len(samples), 50)
         timestamps = [row[0] for row in samples]
         self.assertEqual(timestamps, sorted(timestamps))
         self.assertTrue(all(row[2] in (0, 1, 2) for row in samples))
-        self.assertTrue(all(len(row) == 5 and math.isfinite(row[3]) and row[4] == "TESTUSDT" for row in samples))
+        self.assertTrue(all(len(row) == 6 and math.isfinite(row[3]) and row[4] == "TESTUSDT" and set(row[5]) == {"1h", "4h", "8h", "24h"} for row in samples))
+
+    def test_predict_market_requires_clear_up_probability_margin(self):
+        class FakeModel:
+            def predict(self, _):
+                return [[0.01, 0.38, 0.61]]
+        with patch.object(ai_engine, "_load_model", return_value=FakeModel()):
+            with patch.object(ai_engine, "model_status", return_value={"stale": False, "freshness": "FRESH"}):
+                with patch.object(ai_engine, "feature_vector", return_value=[0.0] * len(ai_engine.FEATURE_NAMES)):
+                    prediction = ai_engine.predict_market(make_candles())
+        self.assertEqual(prediction["decision"], "WAIT")
+        self.assertEqual(prediction["model_freshness"], "FRESH")
+
+    def test_predict_market_rejects_invalid_probability_output(self):
+        class FakeModel:
+            def predict(self, _):
+                return [[float("nan"), 0.1, 0.9]]
+        with patch.object(ai_engine, "_load_model", return_value=FakeModel()):
+            with patch.object(ai_engine, "model_status", return_value={"stale": False, "freshness": "FRESH"}):
+                with patch.object(ai_engine, "feature_vector", return_value=[0.0] * len(ai_engine.FEATURE_NAMES)):
+                    prediction = ai_engine.predict_market(make_candles())
+        self.assertIsNone(prediction)
+
+    def test_model_status_reports_staleness_threshold(self):
+        import os
+        with patch.object(ai_engine, "MODEL_PATH", "/tmp/kripto-ai-test-model-freshness.txt"):
+            with patch.object(ai_engine, "_load_model", return_value=object()):
+                with patch("os.path.getmtime", return_value=1):
+                    status = ai_engine.model_status()
+        self.assertTrue(status["stale"])
+        self.assertEqual(status["freshness"], "STALE")
 
     def test_model_status_is_not_ready_without_model_file(self):
         with patch.object(ai_engine, "MODEL_PATH", "/tmp/kripto-ai-test-model-does-not-exist.txt"):
