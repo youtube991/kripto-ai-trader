@@ -48,6 +48,15 @@ class AIEngineTests(unittest.TestCase):
         self.assertTrue(all(row[2] in (0, 1, 2) for row in samples))
         self.assertTrue(all(len(row) == 5 and math.isfinite(row[3]) and row[4] == "TESTUSDT" for row in samples))
 
+    def test_model_status_reports_staleness_threshold(self):
+        import os
+        with patch.object(ai_engine, "MODEL_PATH", "/tmp/kripto-ai-test-model-freshness.txt"):
+            with patch.object(ai_engine, "_MODEL", object()):
+                with patch("os.path.getmtime", return_value=1):
+                    status = ai_engine.model_status()
+        self.assertTrue(status["stale"])
+        self.assertEqual(status["freshness"], "STALE")
+
     def test_model_status_is_not_ready_without_model_file(self):
         with patch.object(ai_engine, "MODEL_PATH", "/tmp/kripto-ai-test-model-does-not-exist.txt"):
             with patch.object(ai_engine, "_MODEL", None):
