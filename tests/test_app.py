@@ -923,13 +923,7 @@ class AppSmokeTests(unittest.TestCase):
         finally:
             trader.tr_ws_kline_symbols = original_symbols
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-
-    def test_emergency_stop_blocks_new_paper_entries(self):
+def test_emergency_stop_blocks_new_paper_entries(self):
         original_mode = trader.state["mode"]
         trader.state["mode"] = "paper"
         try:
@@ -953,3 +947,6 @@ if __name__ == "__main__":
         expiry = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
         with patch.object(trader, "setting", return_value=expiry):
             self.assertFalse(trader.risk_cooldown_active("global", "USDT"))
+
+if __name__ == "__main__":
+    unittest.main()
