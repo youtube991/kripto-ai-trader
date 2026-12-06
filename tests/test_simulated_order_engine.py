@@ -106,7 +106,7 @@ class SimulatedOrderLifecycleTests(unittest.TestCase):
         self.assertEqual(first["remaining_quantity"], "0.006")
         second = self.engine.apply_fill(order["order_id"], "fill-2", "0.006", "66000")
         self.assertEqual(second["status"], "FILLED")
-        self.assertEqual(second["executed_quantity"], "0.01")
+        self.assertEqual(Decimal(second["executed_quantity"]), Decimal("0.01"))
         self.assertEqual(Decimal(second["average_fill_price"]), Decimal("65200"))
         retried = self.engine.apply_fill(order["order_id"], "fill-2", "0.006", "66000")
         self.assertEqual(len(retried["fills"]), 2)
