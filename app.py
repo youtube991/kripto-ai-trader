@@ -1945,6 +1945,10 @@ def open_paper_trade(signal, exchange_name="global"):
         return False
     if signal.get("price_stale") or signal.get("crash") or signal.get("score", 0) < 70:
         return False
+    # New scanner decisions must explicitly agree on BUY; legacy test/manual signals
+    # without this optional field retain their existing paper-only behavior.
+    if signal.get("decision") not in (None, "BUY"):
+        return False
     # Once a trained model is available, the paper engine requires an explicit AI BUY.
     # Before training, the existing technical-rules paper behavior remains unchanged.
     if signal.get("ai_prediction") and signal.get("ai_prediction").get("decision") != "BUY":
