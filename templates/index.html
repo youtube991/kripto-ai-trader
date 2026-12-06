@@ -45,6 +45,7 @@
 <p>Bağlantı durumu: <span class="pill" id="binance-connection-status">Henüz kontrol edilmedi</span></p>
 <div id="exchange-help" class="muted"><p><b>Binance Global</b> için yalnızca okuma yetkili API anahtarı oluştur. Render ortam değişkenleri:</p><code>BINANCE_API_KEY</code> ve <code>BINANCE_API_SECRET</code></div>
 <p><a href="https://dashboard.render.com/web/srv-dc97cbom7kps73fjvbig/env" style="color:#6ba8ff">Render güvenli ortam değişkenlerini aç</a></p>
+<p class="muted"><b>Güvenlik:</b> API anahtarında yalnızca okuma iznini açık bırak. Spot alım-satım ve para çekme izinlerini kapat. IP erişim kısıtlamasını etkinleştir ve yalnızca Render servisinin güncel dış IP adreslerini izin listesine ekle; sabit IP sağlanamıyorsa anahtarı tüm IP'lere açma. Gizli anahtarı bu ekrana veya sohbete yazma.</p>
 <button type="button" id="binance-test-button">Seçili borsanın bağlantısını test et</button>
 <p id="binance-account-details" class="muted">Henüz bağlantı kontrol edilmedi.</p>
 <small class="muted">Bu panel yalnızca hesap bilgilerini okur. Gerçek emir gönderimi her iki borsa için de kapalıdır. Global ve TR piyasa verileri ayrı kaynaklardan alınır; fiyatlar birbirine karıştırılmaz.</small></section>
@@ -437,7 +438,7 @@
         status.textContent="Bağlandı · Salt okunur"; status.className="pill good";
         let summary="USDT kullanılabilir: "+Number(data.usdt_free).toFixed(4)+" · Kilitli: "+Number(data.usdt_used).toFixed(4)+" · Toplam: "+Number(data.usdt_total).toFixed(4)+" USDT.";
         if(isTr) summary+=" TRY kullanılabilir: "+Number(data.try_free).toFixed(2)+" · Toplam: "+Number(data.try_total).toFixed(2)+" TRY.";
-        details.textContent=summary+" Gerçek emirler: kapalı.";
+        details.textContent=summary+" API izinleri doğrulandı: alım-satım kapalı · para çekme kapalı. Gerçek emirler: kapalı.";
       } else if(response.status===409){
         status.textContent="API anahtarı bekleniyor"; status.className="pill";
         details.textContent=isTr
