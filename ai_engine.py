@@ -166,6 +166,8 @@ def model_status():
         "trained_at": datetime.fromtimestamp(os.path.getmtime(MODEL_PATH), timezone.utc).isoformat() if model else None,
         "llama_configured": bool(os.getenv("OLLAMA_BASE_URL")),
         "llama_model": os.getenv("OLLAMA_MODEL", "llama3.2:3b"),
+        "min_up_confidence": float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60")),
+        "backtest_round_trip_cost_pct": float(os.getenv("AI_ROUND_TRIP_COST_PCT", "0.30")),
         "persistence_note": "Model dosyası bu sunucunun geçici diskinde; yeniden başlatmada kaybolabilir." if model else "Henüz eğitilmiş model yok.",
     }
 
@@ -183,8 +185,9 @@ def predict_market(candles):
         probs = {LABEL_NAMES[i]: round(float(values[i]), 4) for i in range(3)}
         up, down = probs["UP"], probs["DOWN"]
         confidence = max(float(v) for v in values)
+        min_confidence = float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60"))
         decision = (
-            "BUY" if up >= 0.60 and up - down >= 0.25 and confidence >= 0.60
+            "BUY" if up >= min_confidence and up - down >= 0.25 and confidence >= min_confidence
             else ("AVOID" if down >= 0.60 and down - up >= 0.25 else "WAIT")
         )
         return {
@@ -238,7 +241,7 @@ def train_model(samples, model_path=None):
         callbacks=[lgb.early_stopping(25, verbose=False), lgb.log_evaluation(0)]
     )
     predictions = model.predict(x_test, num_iteration=model.best_iteration)
-    cost_pct = float(os.getenv("AI_ROUND_TRIP_COST_PCT", "0.20"))
+    cost_pct = float(os.getenv("AI_ROUND_TRIP_COST_PCT", "0.30"))
     min_confidence = float(os.getenv("AI_MIN_UP_CONFIDENCE", "0.60"))
     metrics = evaluate_predictions(test, predictions, cost_pct, min_confidence)
     backtest = metrics["backtest"]
