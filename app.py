@@ -1384,22 +1384,22 @@ def get_binance_tr_klines(symbol, interval="15m", limit=120):
                         item["row"] + [False] for item in history if not item.get("closed")
                     ]
 
-            # A stale or incomplete history must not create a signal. Try the independent
-            # TR collector first, then paced official REST; never substitute another exchange.
-            try:
-                collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
-                if collector_candles:
-                    return validate_15m_history(collector_candles, "bağımsız servis")
-            except Exception as collector_error:
-                log.warning("Bağımsız Binance TR veri servisi kullanılamadı (%s): %s",
-                            market_symbol, str(collector_error)[:160])
-            try:
-                reference_candles = get_btcturk_reference_klines(market_symbol, interval, limit)
-                if reference_candles:
-                    return validate_15m_history(reference_candles, "BtcTurk referans")
-            except Exception as reference_error:
-                log.warning("BtcTurk referans mumları kullanılamadı (%s): %s",
-                            market_symbol, str(reference_error)[:160])
+        # A stale or incomplete history must not create a signal. Try the independent
+        # TR collector first, then BtcTurk reference candles; never relabel other-venue data.
+        try:
+            collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
+            if collector_candles:
+                return validate_15m_history(collector_candles, "bağımsız servis")
+        except Exception as collector_error:
+            log.warning("Bağımsız Binance TR veri servisi kullanılamadı (%s): %s",
+                        market_symbol, str(collector_error)[:160])
+        try:
+            reference_candles = get_btcturk_reference_klines(market_symbol, interval, limit)
+            if reference_candles:
+                return validate_15m_history(reference_candles, "BtcTurk referans")
+        except Exception as reference_error:
+            log.warning("BtcTurk referans mumları kullanılamadı (%s): %s",
+                        market_symbol, str(reference_error)[:160])
     else:
         try:
             collector_candles = get_tr_collector_klines(market_symbol, interval, limit)
