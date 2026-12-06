@@ -150,5 +150,68 @@ class SimulatedOrderRouteTests(unittest.TestCase):
         self.assertEqual(unauthenticated_post.status_code, 401)
 
 
+
+    def test_zero_step_or_tick_size_returns_bad_request(self):
+        zero_step = dict(FILTERS, stepSize="0")
+        response = self.post_form(
+            "/api/test-orders/simulate",
+            **self.valid_order(filters=json.dumps(zero_step)),
+        )
+        self.assertEqual(response.status_code, 400)
+
+        zero_tick = dict(FILTERS, tickSize="0")
+        response = self.post_form(
+            "/api/test-orders/simulate",
+            **self.valid_order(client_order_id="route-test-zero-tick",
+                               filters=json.dumps(zero_tick)),
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_maximum_quantity_and_non_finite_values_are_rejected(self):
+        too_large = self.post_form(
+            "/api/test-orders/simulate",
+            **self.valid_order(quantity="100.001"),
+        )
+        self.assertEqual(too_large.status_code, 400)
+
+        not_a_number = self.post_form(
+            "/api/test-orders/simulate",
+            **self.valid_order(client_order_id="route-test-nan", price="NaN"),
+        )
+        self.assertEqual(not_a_number.status_code, 400)
+
+    def test_sell_price_rounds_up_at_api_boundary(self):
+        response = self.post_form(
+            "/api/test-orders/simulate",
+            **self.valid_order(client_order_id="route-test-sell",
+                               side="SELL", price="65000.011"),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["order"]["price"], "65000.02")
+
+    def test_filled_and_already_canceled_orders_cannot_be_canceled_again(self):
+        filled = self.post_form(
+            "/api/test-orders/simulate",
+            **self.valid_order(client_order_id="route-test-filled"),
+        ).get_json()["order"]
+        filled_cancel = self.post_form(
+            f"/api/test-orders/{filled['order_id']}/cancel"
+        )
+        self.assertEqual(filled_cancel.status_code, 409)
+
+        partial = self.post_form(
+            "/api/test-orders/simulate",
+            **self.valid_order(client_order_id="route-test-partial", fill_ratio="0.4"),
+        ).get_json()["order"]
+        first_cancel = self.post_form(
+            f"/api/test-orders/{partial['order_id']}/cancel"
+        )
+        second_cancel = self.post_form(
+            f"/api/test-orders/{partial['order_id']}/cancel"
+        )
+        self.assertEqual(first_cancel.status_code, 200)
+        self.assertEqual(second_cancel.status_code, 409)
+
+
 if __name__ == "__main__":
     unittest.main()
