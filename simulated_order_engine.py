@@ -100,11 +100,50 @@ class SimulatedOrderEngine:
         with self._lock:
             self._save_state = save_state
             state = load_state() or {}
-            self._orders = copy.deepcopy(state.get("orders", {}))
-            self._idempotency = dict(state.get("idempotency", {}))
-            for client_id, order_id in self._idempotency.items():
-                if order_id not in self._orders:
-                    raise OrderValidationError("Kalıcı emir defteri tutarsız; işlem durduruldu.")
+            if not isinstance(state, dict):
+                raise OrderValidationError("Kalıcı emir defteri geçersiz; işlem durduruldu.")
+            orders = state.get("orders", {})
+            idempotency = state.get("idempotency", {})
+            if not isinstance(orders, dict) or not isinstance(idempotency, dict):
+                raise OrderValidationError("Kalıcı emir defteri yapısı geçersiz; işlem durduruldu.")
+            for order_id, order in orders.items():
+                if not isinstance(order, dict) or order.get("order_id") != order_id:
+                    raise OrderValidationError("Kalıcı emir kaydı geçersiz; işlem durduruldu.")
+                if order.get("status") not in {"NEW", "PARTIALLY_FILLED", "FILLED", "CANCELED"}:
+                    raise OrderValidationError("Kalıcı emir durumu geçersiz; işlem durduruldu.")
+                try:
+                    total = _decimal(order["quantity"], "quantity")
+                    executed = _decimal(order["executed_quantity"], "executed_quantity")
+                    remaining = _decimal(order["remaining_quantity"], "remaining_quantity")
+                    step = _decimal(order["step_size"], "step_size")
+                    tick = _decimal(order["tick_size"], "tick_size")
+                    fills = order["fills"]
+                    if (total <= 0 or executed < 0 or remaining < 0 or
+                            executed + remaining != total or step <= 0 or tick <= 0 or
+                            not isinstance(fills, list)):
+                        raise ValueError("invalid order totals")
+                    fill_total = Decimal("0")
+                    fill_ids = set()
+                    for fill in fills:
+                        fid = fill["fill_id"]
+                        fq = _decimal(fill["quantity"], "fill quantity")
+                        fp = _decimal(fill["price"], "fill price")
+                        if not fid or fid in fill_ids or fq <= 0 or fp <= 0:
+                            raise ValueError("invalid fill")
+                        fill_ids.add(fid)
+                        fill_total += fq
+                    if fill_total != executed:
+                        raise ValueError("fill total mismatch")
+                except (KeyError, TypeError, ValueError, InvalidOperation):
+                    raise OrderValidationError("Kalıcı emir kaydı tutarsız; işlem durduruldu.")
+            for client_id, order_id in idempotency.items():
+                if (not isinstance(client_id, str) or order_id not in orders or
+                        orders[order_id].get("client_order_id") != client_id):
+                    raise OrderValidationError("Kalıcı idempotency kaydı tutarsız; işlem durduruldu.")
+            if len(idempotency) != len(orders):
+                raise OrderValidationError("Kalıcı emir/idempotency sayıları uyuşmuyor; işlem durduruldu.")
+            self._orders = copy.deepcopy(orders)
+            self._idempotency = dict(idempotency)
 
     def _persist(self):
         if self._save_state:
@@ -158,7 +197,12 @@ class SimulatedOrderEngine:
             }
             self._orders[order_id] = order
             self._idempotency[client_order_id] = order_id
-            self._persist()
+            try:
+                self._persist()
+            except Exception:
+                self._orders.pop(order_id, None)
+                self._idempotency.pop(client_order_id, None)
+                raise
             return copy.deepcopy(order)
 
     def get(self, order_id: str) -> dict[str, Any] | None:
@@ -186,6 +230,12 @@ class SimulatedOrderEngine:
                     return copy.deepcopy(order)
             if order["status"] in {"FILLED", "CANCELED"}:
                 raise OrderValidationError("Tamamlanmış/iptal edilmiş emre yeni gerçekleşme eklenemez.")
+            step = _decimal(order["step_size"], "step_size")
+            tick = _decimal(order["tick_size"], "tick_size")
+            if _floor_to_step(qty, step) != qty:
+                raise OrderValidationError("Gerçekleşen miktar stepSize adımına uymuyor.")
+            if _floor_to_step(fill_price, tick) != fill_price:
+                raise OrderValidationError("Gerçekleşme fiyatı tickSize adımına uymuyor.")
             remaining = _decimal(order["remaining_quantity"], "Kalan miktar")
             if qty > remaining:
                 raise OrderValidationError("Gerçekleşen miktar kalan miktarı aşamaz.")
@@ -195,6 +245,7 @@ class SimulatedOrderEngine:
             new_filled = old_filled + qty
             avg = ((old_filled * old_avg) + (qty * fill_price)) / new_filled
             new_remaining = remaining - qty
+            previous = copy.deepcopy(order)
             order.setdefault("fills", []).append({
                 "fill_id": fill_id, "quantity": format(qty, "f"),
                 "price": format(fill_price, "f"),
@@ -203,7 +254,11 @@ class SimulatedOrderEngine:
             order["remaining_quantity"] = format(new_remaining, "f")
             order["average_fill_price"] = format(avg, "f")
             order["status"] = "FILLED" if new_remaining == 0 else "PARTIALLY_FILLED"
-            self._persist()
+            try:
+                self._persist()
+            except Exception:
+                self._orders[order["order_id"]] = previous
+                raise
             return copy.deepcopy(order)
 
     def reconcile_fills(self, order_id: str, observed_fills: list[dict[str, Any]]) -> dict[str, Any]:
@@ -244,8 +299,13 @@ class SimulatedOrderEngine:
                 raise OrderValidationError("Simülasyon emri bulunamadı.")
             if order["status"] in {"FILLED", "CANCELED"}:
                 raise OrderValidationError("Tamamlanmış veya iptal edilmiş emir iptal edilemez.")
+            previous = copy.deepcopy(order)
             order["status"] = "CANCELED"
-            self._persist()
+            try:
+                self._persist()
+            except Exception:
+                self._orders[order["order_id"]] = previous
+                raise
             return copy.deepcopy(order)
 
 
