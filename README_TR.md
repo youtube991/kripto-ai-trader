@@ -47,3 +47,13 @@ python -m unittest discover -s tests -v
 - `PAPER_START_BALANCE` sanal başlangıç bakiyesidir, gerçek para değildir.
 - Gerçek emirler varsayılan olarak kapalıdır.
 - Bu bot yalnızca Binance Spot içindir; vadeli işlemler/kaldıraç yoktur.
+
+
+## Binance hesap bağlantısı — salt okunur güvenlik
+
+- API anahtarlarını yalnızca Render servisinin Environment bölümünde sakla; GitHub'a veya kaynak koda yazma.
+- Binance Global: yalnızca **Enable Reading** açık; **Spot & Margin Trading** ve **Withdrawals** kapalı; **Restrict access to trusted IPs only** açık olmalı. Uygulama Binance'in `/sapi/v1/account/apiRestrictions` yanıtıyla bu izinleri doğrular; işlem/çekim izni açık veya IP kısıtlaması kapalıysa bakiye sorgusunu reddeder.
+- Binance TR: API Yönetimi ekranında yalnızca okuma için gereken izni bırak; alım-satım ve para çekme yetkilerini kapat; IP izin listesini etkinleştir. Binance TR'nin belgelenmiş hesap uç noktası API anahtarının çekim kapsamını ayrıca raporlamadığından bu kontrol operatör tarafından yapılır. Doğrulama tamamlanmadan Render'a `BINANCE_TR_READ_ONLY_CONFIRMED=true` ekleme; bu onay yoksa TR hesap sorgusu çalışmaz.
+- Global değişkenler: `BINANCE_API_KEY`, `BINANCE_API_SECRET`. TR değişkenleri: `BINANCE_TR_API_KEY`, `BINANCE_TR_API_SECRET`, `BINANCE_TR_READ_ONLY_CONFIRMED`.
+- Gerçek emir ve para çekme işlevleri uygulamada kapalıdır. Hesap bağlantı testi yalnızca bakiye okur.
+- IP allowlist için Render servisinin çıkış IP adreslerini Render Dashboard'dan doğrula; sabit çıkış IP'si yoksa tahminî IP ekleme.

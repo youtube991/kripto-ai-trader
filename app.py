@@ -36,6 +36,8 @@ API_KEY = os.getenv("BINANCE_API_KEY", "")
 API_SECRET = os.getenv("BINANCE_API_SECRET", "")
 BINANCE_TR_API_KEY = os.getenv("BINANCE_TR_API_KEY", "")
 BINANCE_TR_API_SECRET = os.getenv("BINANCE_TR_API_SECRET", "")
+# Binance TR has no documented endpoint to inspect API-key scopes.
+BINANCE_TR_READ_ONLY_CONFIRMED = os.getenv("BINANCE_TR_READ_ONLY_CONFIRMED", "false").lower() == "true"
 DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", "")
 BASE_URL = os.getenv("BINANCE_MARKET_DATA_URL", "https://data-api.binance.vision")
 BINANCE_TR_PUBLIC_SYMBOLS_URL = "https://www.binance.tr/open/v1/common/symbols"
@@ -2571,34 +2573,82 @@ def api_trades():
     with db() as c: rows=c.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 100").fetchall()
     return jsonify([dict(r) for r in rows])
 
+def binance_global_api_key_permissions():
+    """Read API-key scopes from Binance; signed USER_DATA request only."""
+    params = {"timestamp": int(time.time() * 1000), "recvWindow": 5000}
+    query = urlencode(params)
+    signature = hmac.new(API_SECRET.encode("utf-8"), query.encode("utf-8"), hashlib.sha256).hexdigest()
+    response = requests.get(
+        "https://api.binance.com/sapi/v1/account/apiRestrictions",
+        params={**params, "signature": signature},
+        headers={"X-MBX-APIKEY": API_KEY},
+        timeout=10,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise RuntimeError("Binance API key permission response is invalid.")
+    return payload
+
+
 @app.get("/api/binance/account")
 def binance_account_readonly():
-    """Read-only account connectivity check; never submits an order."""
+    """Read-only account check; reject trading/withdrawal scopes and missing IP allowlist."""
     if not API_KEY or not API_SECRET:
         return jsonify({"ok": False, "message": "Binance API anahtarları sunucu ortamına eklenmemiş."}), 409
     try:
+        permissions = binance_global_api_key_permissions()
+        key_reading = permissions.get("enableReading") is True
+        key_trading = permissions.get("enableSpotAndMarginTrading") is True
+        key_withdrawals = permissions.get("enableWithdrawals") is True
+        ip_restricted = permissions.get("ipRestrict") is True
+        if not key_reading:
+            return jsonify({"ok": False, "message": "API anahtarında okuma izni etkin değil."}), 403
+        if key_trading or key_withdrawals:
+            return jsonify({
+                "ok": False,
+                "message": "Güvenlik kontrolü başarısız: API anahtarında alım-satım veya para çekme izni açık. Bu anahtarla bağlantı reddedildi.",
+                "api_key_permissions": {"trading": key_trading, "withdrawals": key_withdrawals},
+                "live_orders_enabled": False,
+            }), 403
+        if not ip_restricted:
+            return jsonify({
+                "ok": False,
+                "message": "Güvenlik kontrolü başarısız: Binance API anahtarında IP izin listesi etkin değil.",
+                "live_orders_enabled": False,
+            }), 403
         balance = exchange().fetch_balance()
         usdt = balance.get("USDT") or {}
         return jsonify({
             "ok": True,
-            "exchange": "Binance Spot",
-            "permissions_test": "read-only balance query",
+            "exchange": "Binance Global Spot",
+            "permissions_test": "read-only API-key scope + IP restriction + balance query",
+            "api_key_permissions": {
+                "reading": key_reading, "trading": key_trading,
+                "withdrawals": key_withdrawals, "ip_restricted": ip_restricted,
+            },
             "usdt_free": float(usdt.get("free") or 0),
             "usdt_used": float(usdt.get("used") or 0),
             "usdt_total": float(usdt.get("total") or 0),
             "account_connected": True,
             "live_orders_enabled": False,
-            "note": "Bu uygulama sürümünde gerçek emir gönderimi kapalıdır."
+            "note": "Okuma izni ve IP kısıtlaması doğrulandı; alım-satım ve para çekme izinleri kapalı."
         })
     except Exception:
         log.exception("Binance salt-okunur hesap kontrolü başarısız")
-        return jsonify({"ok": False, "message": "Binance bağlantısı doğrulanamadı. API izinlerini ve IP kısıtlamasını kontrol edin."}), 502
+        return jsonify({"ok": False, "message": "Binance bağlantısı veya API izin doğrulaması başarısız. Anahtar izinlerini, IP listesini ve sunucu saatini kontrol edin."}), 502
 
 @app.get("/api/binance-tr/account")
 def binance_tr_account_readonly():
     """Read-only Binance TR account check; this route never submits orders."""
     if not BINANCE_TR_API_KEY or not BINANCE_TR_API_SECRET:
         return jsonify({"ok": False, "message": "Binance TR API anahtarları sunucu ortamına eklenmemiş."}), 409
+    if not BINANCE_TR_READ_ONLY_CONFIRMED:
+        return jsonify({
+            "ok": False,
+            "message": "Önce Binance TR API Yönetimi bölümünde yalnızca okuma iznini açık bırakıp alım-satım ve para çekme izinlerini kapat; IP izin listesini etkinleştir. Ardından Render ortamına BINANCE_TR_READ_ONLY_CONFIRMED=true ekle.",
+            "live_orders_enabled": False,
+        }), 428
     try:
         params = {"timestamp": int(time.time() * 1000), "recvWindow": 5000}
         query = urlencode(params)
@@ -2620,7 +2670,9 @@ def binance_tr_account_readonly():
         usdt_free, usdt_locked = float(usdt.get("free") or 0), float(usdt.get("locked") or 0)
         try_free, try_locked = float(try_asset.get("free") or 0), float(try_asset.get("locked") or 0)
         return jsonify({
-            "ok": True, "exchange": "Binance TR", "permissions_test": "read-only account query",
+            "ok": True, "exchange": "Binance TR", "permissions_test": "read-only account query after operator attestation",
+            "api_key_permissions_verified_by_api": False,
+            "read_only_attestation": True,
             "usdt_free": usdt_free, "usdt_used": usdt_locked, "usdt_total": usdt_free + usdt_locked,
             "try_free": try_free, "try_used": try_locked, "try_total": try_free + try_locked,
             "account_connected": True, "live_orders_enabled": False,
