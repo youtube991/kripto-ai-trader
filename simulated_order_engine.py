@@ -144,6 +144,8 @@ class SimulatedOrderEngine:
                 "order_id": order_id,
                 "client_order_id": client_order_id,
                 **normalized,
+                "step_size": format(_decimal(filters["stepSize"], "stepSize"), "f"),
+                "tick_size": format(_decimal(filters["tickSize"], "tickSize"), "f"),
                 "status": status,
                 "executed_quantity": format(filled, "f"),
                 "remaining_quantity": format(remaining, "f"),
