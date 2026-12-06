@@ -51,7 +51,7 @@ class AIEngineTests(unittest.TestCase):
     def test_predict_market_requires_clear_up_probability_margin(self):
         class FakeModel:
             def predict(self, _):
-                return [[0.05, 0.34, 0.61]]
+                return [[0.01, 0.38, 0.61]]
         with patch.object(ai_engine, "_load_model", return_value=FakeModel()):
             with patch.object(ai_engine, "model_status", return_value={"stale": False, "freshness": "FRESH"}):
                 with patch.object(ai_engine, "feature_vector", return_value=[0.0] * len(ai_engine.FEATURE_NAMES)):
