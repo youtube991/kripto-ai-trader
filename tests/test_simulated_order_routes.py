@@ -145,7 +145,7 @@ class SimulatedOrderRouteTests(unittest.TestCase):
 
         unauthenticated_post = self.client.post(
             "/api/test-orders/simulate",
-            data=self.valid_order(),
+            data=self.valid_order(csrf_token=self.csrf),
         )
         self.assertEqual(unauthenticated_post.status_code, 401)
 
