@@ -45,7 +45,7 @@
 <p>Bağlantı durumu: <span class="pill" id="binance-connection-status">Henüz kontrol edilmedi</span></p>
 <div id="exchange-help" class="muted"><p><b>Binance Global</b> için yalnızca okuma yetkili API anahtarı oluştur. Render ortam değişkenleri:</p><code>BINANCE_API_KEY</code> ve <code>BINANCE_API_SECRET</code></div>
 <p><a href="https://dashboard.render.com/web/srv-dc97cbom7kps73fjvbig/env" style="color:#6ba8ff">Render güvenli ortam değişkenlerini aç</a></p>
-<p class="muted"><b>Güvenlik:</b> API anahtarında yalnızca okuma iznini açık bırak. Spot alım-satım ve para çekme izinlerini kapat. IP erişim kısıtlamasını etkinleştir ve yalnızca Render servisinin güncel dış IP adreslerini izin listesine ekle; sabit IP sağlanamıyorsa anahtarı tüm IP'lere açma. Gizli anahtarı bu ekrana veya sohbete yazma.</p>
+<p class="muted"><b>Güvenlik:</b> Her iki borsada da API anahtarında yalnızca okuma iznini açık bırak; alım-satım, para çekme ve transfer izinlerini kapat. IP erişim kısıtlamasını etkinleştir ve yalnızca Render servisinin dış IP adreslerini izin listesine ekle; sabit/kararlı çıkış IP'si sağlanamıyorsa anahtarı tüm IP'lere açma. Global anahtarın izinleri ve IP kısıtlaması otomatik denetlenir. Binance TR'nin bakiye API'si API anahtarının izin kapsamını bildirmediğinden TR izinlerini Binance TR API Yönetimi ekranında ayrıca doğrulamalısın. Gizli anahtarı bu ekrana veya sohbete yazma.</p>
 <button type="button" id="binance-test-button">Seçili borsanın bağlantısını test et</button>
 <p id="binance-account-details" class="muted">Henüz bağlantı kontrol edilmedi.</p>
 <small class="muted">Bu panel yalnızca hesap bilgilerini okur. Gerçek emir gönderimi her iki borsa için de kapalıdır. Global ve TR piyasa verileri ayrı kaynaklardan alınır; fiyatlar birbirine karıştırılmaz.</small></section>
@@ -435,10 +435,15 @@
       const response=await fetch(responsePath,{cache:"no-store"});
       const data=await response.json();
       if(response.ok && data.ok){
-        status.textContent="Bağlandı · Salt okunur"; status.className="pill good";
         let summary="USDT kullanılabilir: "+Number(data.usdt_free).toFixed(4)+" · Kilitli: "+Number(data.usdt_used).toFixed(4)+" · Toplam: "+Number(data.usdt_total).toFixed(4)+" USDT.";
-        if(isTr) summary+=" TRY kullanılabilir: "+Number(data.try_free).toFixed(2)+" · Toplam: "+Number(data.try_total).toFixed(2)+" TRY.";
-        details.textContent=summary+" API izinleri doğrulandı: alım-satım kapalı · para çekme kapalı. Gerçek emirler: kapalı.";
+        if(isTr) {
+          summary+=" TRY kullanılabilir: "+Number(data.try_free).toFixed(2)+" · Toplam: "+Number(data.try_total).toFixed(2)+" TRY.";
+          status.textContent="Bakiye okundu · İzinler manuel doğrulanmalı"; status.className="pill";
+          details.textContent=summary+" Binance TR API'si anahtarın trade/withdraw izinlerini bu uç noktadan doğrulatmıyor. API Yönetimi'nde yalnızca okuma izni bırak; alım-satım, para çekme ve transfer izinlerini kapat; IP kısıtlamasını etkinleştir. Gerçek emirler: kapalı.";
+        } else {
+          status.textContent="Bağlandı · Salt okunur"; status.className="pill good";
+          details.textContent=summary+" API izinleri doğrulandı: alım-satım, para çekme ve transfer kapalı · IP kısıtlaması etkin. Gerçek emirler: kapalı.";
+        }
       } else if(response.status===409){
         status.textContent="API anahtarı bekleniyor"; status.className="pill";
         details.textContent=isTr
