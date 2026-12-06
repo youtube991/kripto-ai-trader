@@ -213,7 +213,7 @@ def predict_market(candles):
             "class": LABEL_NAMES[max(range(3), key=lambda i: values[i])],
             "confidence": round(confidence, 4),
             "probabilities": probs,
-            "margin": round(max(up, down) - max(sideways, min(up, down)), 4),
+            "margin": round(sorted(values)[-1] - sorted(values)[-2], 4),
             "model_freshness": status["freshness"],
             "horizon": "1 saat",
             "model": "LightGBM",
