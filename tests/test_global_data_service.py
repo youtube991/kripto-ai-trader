@@ -139,7 +139,7 @@ class GlobalDataGatewayTests(unittest.TestCase):
     def test_btcturk_reference_endpoint_rejects_non_15m_and_bad_symbols(self):
         client = gateway.app.test_client()
         bad_symbol = client.get(
-            "/v1/btcturk-reference-klines?symbol=STRY&interval=15m&limit=60",
+            "/v1/btcturk-reference-klines?symbol=TRY&interval=15m&limit=60",
             headers=self.headers())
         bad_interval = client.get(
             "/v1/btcturk-reference-klines?symbol=BTCTRY&interval=5m&limit=60",
