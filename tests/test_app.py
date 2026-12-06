@@ -923,7 +923,7 @@ class AppSmokeTests(unittest.TestCase):
         finally:
             trader.tr_ws_kline_symbols = original_symbols
 
-def test_emergency_stop_blocks_new_paper_entries(self):
+    def test_emergency_stop_blocks_new_paper_entries(self):
         original_mode = trader.state["mode"]
         trader.state["mode"] = "paper"
         try:
