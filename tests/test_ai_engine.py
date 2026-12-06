@@ -51,7 +51,7 @@ class AIEngineTests(unittest.TestCase):
     def test_model_status_reports_staleness_threshold(self):
         import os
         with patch.object(ai_engine, "MODEL_PATH", "/tmp/kripto-ai-test-model-freshness.txt"):
-            with patch.object(ai_engine, "_MODEL", object()):
+            with patch.object(ai_engine, "_load_model", return_value=object()):
                 with patch("os.path.getmtime", return_value=1):
                     status = ai_engine.model_status()
         self.assertTrue(status["stale"])
