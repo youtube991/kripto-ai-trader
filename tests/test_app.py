@@ -896,16 +896,22 @@ class AppSmokeTests(unittest.TestCase):
 
     def test_short_valid_tr_symbol_stry_is_not_rejected_by_app(self):
         import time
+        original_symbols = set(trader.tr_ws_kline_symbols)
         current_open = (int(time.time() * 1000) // 900000) * 900000
         candles = [
             [current_open-(60-i)*900000, "100", "102", "99", "101", "10",
              current_open-(60-i)*900000+899999]
             for i in range(60)
         ]
-        with patch.object(trader, "get_tr_collector_klines", return_value=None), \
-             patch.object(trader, "get_btcturk_reference_klines", return_value=candles):
-            result = trader.get_binance_tr_klines("STRY", "15m", 60)
-        self.assertEqual(len(trader.completed_market_klines(result)), 60)
+        try:
+            trader.tr_ws_kline_symbols = {"STRY"}
+            with patch.object(trader, "get_tr_collector_klines",
+                              side_effect=RuntimeError("primary collector unavailable")), \
+                 patch.object(trader, "get_btcturk_reference_klines", return_value=candles):
+                result = trader.get_binance_tr_klines("STRY", "15m", 60)
+            self.assertEqual(len(trader.completed_market_klines(result)), 60)
+        finally:
+            trader.tr_ws_kline_symbols = original_symbols
 
 
 if __name__ == "__main__":
