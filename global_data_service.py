@@ -451,7 +451,7 @@ def tr_klines():
         limit = int(request.args.get("limit", "120"))
     except ValueError:
         return jsonify({"ok": False, "error": "invalid limit"}), 400
-    if (not symbol.isalnum() or len(symbol) < 5 or len(symbol) > 24
+    if (not symbol.isalnum() or len(symbol) < 4 or len(symbol) > 24
             or interval not in INTERVAL_MS or not 60 <= limit <= 120):
         return jsonify({"ok": False, "error": "invalid symbol, interval or limit"}), 400
     try:
