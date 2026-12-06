@@ -207,7 +207,7 @@ def _fetch_btcturk_reference_klines(symbol, interval, limit):
     """Fetch completed 15m candles from BtcTurk as a clearly-labelled reference venue."""
     global _btcturk_last_call
     symbol = str(symbol or "").replace("_", "").upper()
-    if not symbol.isalnum() or len(symbol) < 5:
+    if not symbol.isalnum() or len(symbol) < 4:
         raise ValueError("Invalid BtcTurk market symbol.")
     if interval != "15m" or not 60 <= int(limit) <= 120:
         raise ValueError("BtcTurk reference candles currently support 15m and 60-120 bars.")
@@ -420,7 +420,7 @@ def btcturk_reference_klines():
     interval = str(request.args.get("interval", "15m"))
     try:
         limit = int(request.args.get("limit", "120"))
-        if not symbol.isalnum() or len(symbol) < 5 or interval != "15m" or not 60 <= limit <= 120:
+        if not symbol.isalnum() or len(symbol) < 4 or interval != "15m" or not 60 <= limit <= 120:
             raise ValueError("Invalid symbol, interval or limit.")
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
