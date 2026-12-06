@@ -20,8 +20,13 @@ def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_con
     equity = peak = 1.0
     max_drawdown = total_cost = gross_profit = gross_loss = 0.0
     returns = []
+    next_available_by_symbol = {}
     for sample, probabilities in zip(samples, predictions):
         if len(sample) < 4:
+            continue
+        symbol = str(sample[4]) if len(sample) > 4 else "__single__"
+        timestamp = int(sample[0])
+        if timestamp < next_available_by_symbol.get(symbol, 0):
             continue
         up, down = float(probabilities[2]), float(probabilities[0])
         if not math.isfinite(up) or not math.isfinite(down) or up < min_confidence or up - down < 0.25:
@@ -30,6 +35,7 @@ def evaluate_predictions(samples, predictions, round_trip_cost_pct=0.20, min_con
         if not math.isfinite(net):
             continue
         returns.append(net)
+        next_available_by_symbol[symbol] = timestamp + 60 * 60 * 1000
         total_cost += float(round_trip_cost_pct)
         gross_profit += max(0.0, net)
         gross_loss += max(0.0, -net)
