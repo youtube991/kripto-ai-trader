@@ -27,7 +27,13 @@
 <p class="muted">{{split_name|upper}}: {{split.samples}} örnek · DOWN {{split.class_counts.DOWN}} / SIDEWAYS {{split.class_counts.SIDEWAYS}} / UP {{split.class_counts.UP}}</p>
 {% endfor %}
 {% endif %}
-<small class="muted">Geçmiş test performansı gelecekteki getiriyi garanti etmez. Sinyal kapsamı, modelin test örneklerinin ne kadarında işlem adayı ürettiğini gösterir.</small>
+<h4>Çok zamanlı sinyal performansı</h4>
+<div class="scroll"><table><thead><tr><th>Vade</th><th>Test işlemi</th><th>Kazanma oranı</th><th>Net getiri</th><th>Max düşüş</th><th>Profit factor</th></tr></thead><tbody>
+{% for horizon_name, horizon in ai_training.result.horizon_backtests.items() %}
+<tr><td>{{horizon_name}}</td><td>{{horizon.trades}}</td><td>%{{(horizon.win_rate*100)|round(1)}}</td><td>%{{horizon.net_return_pct}}</td><td>%{{horizon.max_drawdown_pct}}</td><td>{{horizon.profit_factor}}</td></tr>
+{% endfor %}
+</tbody></table></div>
+<small class="muted">Bunlar aynı holdout sinyallerinin geçmiş 1/4/8/24 saatlik sonuçlarıdır; canlı ileriye dönük başarı oranı değildir. Geçmiş performans gelecekteki getiriyi garanti etmez.</small>
 {% endif %}
 <form method="post" action="/ai/explain"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><input name="symbol" placeholder="Örn. BTCUSDT (tarama listesinden)" style="padding:10px;background:#26364e;color:#fff;border:1px solid #52647d;border-radius:8px"><button type="submit" {% if not ai_status.llama_configured %}disabled{% endif %}>Llama ile sinyali yorumla</button></form>
 <small class="muted">Llama bağlantısı Render ortamına ayrıca güvenli bir Ollama adresi tanımlandığında çalışır. Bu panel gerçek emir göndermez.</small></section>
