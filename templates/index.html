@@ -309,7 +309,7 @@
         vals.forEach((value,i)=>{
           const cell=document.createElement("td");cell.textContent=value;
           if(i===1){cell.dataset.trLiveSymbol=item.raw_symbol||item.symbol;cell.dataset.trQuote=item.quote_asset||"";}
-          if(i===5) cell.textContent += " · Kaynak: Binance TR";
+          if(i===5) cell.textContent += " · Mum kaynağı: "+(item.data_source||"Binance TR");
           row.appendChild(cell);
         });
         body.appendChild(row);
