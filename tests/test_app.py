@@ -42,6 +42,75 @@ class AppSmokeTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 409)
 
+    def test_binance_global_account_accepts_only_explicit_read_only_permissions(self):
+        account = Mock()
+        account.fetch_balance.return_value = {
+            "info": {"canTrade": False, "canWithdraw": False},
+            "USDT": {"free": "12.5", "used": "1.5", "total": "14"},
+        }
+        headers = {"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()}
+        with patch.object(trader, "API_KEY", "test-key"), patch.object(trader, "API_SECRET", "test-secret"), \
+             patch.object(trader, "exchange", return_value=account):
+            response = trader.app.test_client().get("/api/binance/account", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload["permissions_safe"])
+        self.assertFalse(payload["can_trade"])
+        self.assertFalse(payload["can_withdraw"])
+        self.assertEqual(payload["usdt_total"], 14.0)
+        self.assertFalse(payload["live_orders_enabled"])
+
+    def test_binance_global_account_rejects_trade_or_withdraw_permission(self):
+        account = Mock()
+        account.fetch_balance.return_value = {
+            "info": {"canTrade": False, "canWithdraw": True},
+            "USDT": {"free": "12.5", "used": "0", "total": "12.5"},
+        }
+        headers = {"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()}
+        with patch.object(trader, "API_KEY", "test-key"), patch.object(trader, "API_SECRET", "test-secret"), \
+             patch.object(trader, "exchange", return_value=account):
+            response = trader.app.test_client().get("/api/binance/account", headers=headers)
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(response.get_json()["permissions_safe"])
+
+    def test_binance_tr_account_accepts_explicit_read_only_permissions(self):
+        response_mock = Mock(status_code=200)
+        response_mock.json.return_value = {
+            "code": 0,
+            "data": {
+                "canTrade": 0, "canWithdraw": 0,
+                "accountAssets": [
+                    {"asset": "USDT", "free": "3", "locked": "1"},
+                    {"asset": "TRY", "free": "500", "locked": "25"},
+                ],
+            },
+        }
+        headers = {"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()}
+        with patch.object(trader, "BINANCE_TR_API_KEY", "test-tr-key"), \
+             patch.object(trader, "BINANCE_TR_API_SECRET", "test-tr-secret"), \
+             patch.object(trader.requests, "get", return_value=response_mock) as mocked:
+            response = trader.app.test_client().get("/api/binance-tr/account", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload["permissions_safe"])
+        self.assertEqual(payload["usdt_total"], 4.0)
+        self.assertEqual(payload["try_total"], 525.0)
+        self.assertFalse(payload["live_orders_enabled"])
+        self.assertEqual(mocked.call_args.kwargs["headers"]["X-MBX-APIKEY"], "test-tr-key")
+
+    def test_binance_tr_account_rejects_trade_or_withdraw_permission(self):
+        response_mock = Mock(status_code=200)
+        response_mock.json.return_value = {
+            "code": 0, "data": {"canTrade": 1, "canWithdraw": 0, "accountAssets": []}
+        }
+        headers = {"Authorization": "Basic " + base64.b64encode(b"user:ci-test-password").decode()}
+        with patch.object(trader, "BINANCE_TR_API_KEY", "test-tr-key"), \
+             patch.object(trader, "BINANCE_TR_API_SECRET", "test-tr-secret"), \
+             patch.object(trader.requests, "get", return_value=response_mock):
+            response = trader.app.test_client().get("/api/binance-tr/account", headers=headers)
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(response.get_json()["permissions_safe"])
+
     def test_indicators_include_atr(self):
         candles = []
         for i in range(70):
