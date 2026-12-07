@@ -50,3 +50,6 @@ Use Render metrics and logs for CPU, memory, HTTP latency, request counts and er
 - Simulated order ledger restores consistently.
 - Alert delivery is tested with a non-sensitive synthetic event.
 - Confirm Postgres plan/expiry before 2027-01-03; do not wait until expiry day.
+
+## Optional runtime error webhook
+Set OPS_ALERT_WEBHOOK_URL as a secret environment variable only after selecting and testing a trusted alert receiver. The application sends asynchronous, rate-limited ERROR summaries; it omits tracebacks and request headers and redacts common credential patterns. The queue is in-process and resets on restart; it is a notification aid, not a durable event log. Leave unset to keep outbound alerting disabled. Never put the webhook URL in Git.
