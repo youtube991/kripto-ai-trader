@@ -141,9 +141,9 @@ class AppSmokeTests(unittest.TestCase):
         trader.tr_ws_prices.clear()
 
 
-    def test_tr_kline_subscription_limit_defaults_to_ten_and_is_bounded(self):
-        self.assertEqual(trader.TR_KLINE_SUBSCRIPTION_LIMIT, 10)
-        self.assertGreaterEqual(trader.TR_KLINE_SUBSCRIPTION_LIMIT, 3)
+    def test_tr_kline_subscription_limit_keeps_at_least_ten_markets_and_is_bounded(self):
+        self.assertEqual(trader.TR_KLINE_SUBSCRIPTION_LIMIT, 20)
+        self.assertGreaterEqual(trader.TR_KLINE_SUBSCRIPTION_LIMIT, 10)
         self.assertLessEqual(trader.TR_KLINE_SUBSCRIPTION_LIMIT, 20)
 
     def test_binance_tr_volume_ranking_ignores_stale_ticker_data(self):
