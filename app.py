@@ -2832,7 +2832,10 @@ def simulation_resilience_report():
         "global": feed_status(global_ws_connected, global_ws_last_message_at, global_ws_total_messages),
         "tr": feed_status(tr_ws_connected, tr_ws_last_message_at, tr_ws_total_messages),
         "tr_klines": feed_status(tr_ws_kline_connected, tr_ws_kline_last_message_at, tr_ws_kline_total_messages),
-        "tr_position_book": feed_status(tr_position_book_connected, None, 0),
+        "tr_position_book": (feed_status(tr_position_book_connected, tr_position_book_last_message_at, 0)
+                             if tr_position_book_symbols else
+                             {"connected": None, "required": False, "last_message_at": None,
+                              "message_age_seconds": None, "messages": 0, "stale": False}),
     }
     costs = {"global": venue_cost_config("global"), "tr": venue_cost_config("tr")}
     uptime = simulation_resilience.monitor.snapshot()
