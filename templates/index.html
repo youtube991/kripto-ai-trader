@@ -1,6 +1,80 @@
-<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b1220"><link rel="manifest" href="/manifest.webmanifest"><title>Kripto AI Trader</title><style>
-:root{color-scheme:dark}body{margin:0;background:#0b1220;color:#edf3fb;font:15px system-ui;padding:16px}main{max-width:1050px;margin:auto}header,.card{background:#131e30;border:1px solid #29384d;border-radius:14px;padding:16px;margin:12px 0}h1{font-size:22px;margin:0 0 6px}.muted,small{color:#9aa9bd}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.metric{font-size:22px;font-weight:700}button{padding:10px 14px;border:0;border-radius:8px;background:#6ba8ff;color:#08111f;font-weight:bold;margin:4px}button.stop{background:#572a39;color:#fff}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:9px;border-bottom:1px solid #29384d}.scroll{overflow-x:auto}.good{color:#25c58a}.bad{color:#ff6577}.pill{background:#26364e;padding:6px 10px;border-radius:20px}.flash{padding:10px;background:#26364e;border-radius:8px;margin:8px 0}@media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}body{padding:9px}}</style></head><body><main>
+<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1220"><link rel="manifest" href="/manifest.webmanifest"><title>Kripto AI Trader</title><style>
+:root{color-scheme:dark}body{margin:0;background:#0b1220;color:#edf3fb;font:15px system-ui;padding:16px}main{max-width:1050px;margin:auto}header,.card{background:#131e30;border:1px solid #29384d;border-radius:14px;padding:16px;margin:12px 0}h1{font-size:22px;margin:0 0 6px}.muted,small{color:#9aa9bd}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.metric{font-size:22px;font-weight:700}button{padding:10px 14px;border:0;border-radius:8px;background:#6ba8ff;color:#08111f;font-weight:bold;margin:4px}button.stop{background:#572a39;color:#fff}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:9px;border-bottom:1px solid #29384d}.scroll{overflow-x:auto}.good{color:#25c58a}.bad{color:#ff6577}.pill{background:#26364e;padding:6px 10px;border-radius:20px}.flash{padding:10px;background:#26364e;border-radius:8px;margin:8px 0}@media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}body{padding:9px}}
+/* Responsive layout: desktop remains unchanged; touch layouts adapt below. */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:76px}
+body{min-width:320px;overflow-x:hidden;padding-left:max(9px,env(safe-area-inset-left));padding-right:max(9px,env(safe-area-inset-right))}
+main{width:100%;min-width:0}
+header,.card{min-width:0}
+.grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+.card h3,.card h4{line-height:1.35;overflow-wrap:anywhere}
+p,small{overflow-wrap:anywhere}
+img,canvas,svg{max-width:100%}
+button,select,input{font:inherit}
+button{min-height:42px;touch-action:manipulation}
+button:disabled{opacity:.58;cursor:wait}
+input,select,textarea{max-width:100%;min-height:42px;border-radius:8px}
+input[type=text],input:not([type]),select,textarea{font-size:16px}
+form{min-width:0;max-width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+form button{flex:0 0 auto}
+.scroll{max-width:100%;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;scrollbar-width:thin}
+.scroll table{width:max-content;min-width:100%}
+.scroll th,.scroll td{white-space:nowrap}
+#history-chart{max-width:100%;height:320px}
+.mobile-shortcuts{display:none}
+@media(max-width:900px){
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  main{padding:12px}
+}
+@media(max-width:650px){
+  body{padding:8px max(8px,env(safe-area-inset-right)) 20px max(8px,env(safe-area-inset-left));font-size:14px}
+  main{padding:0}
+  header,.card{padding:13px;border-radius:12px;margin:9px 0}
+  header h1{font-size:20px}
+  header p{margin:8px 0 0}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .metric{font-size:20px;overflow-wrap:anywhere}
+  .mobile-shortcuts{display:flex;position:sticky;top:0;z-index:20;gap:7px;overflow-x:auto;white-space:nowrap;padding:9px 2px;background:rgba(11,18,32,.96);border-bottom:1px solid #29384d;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .mobile-shortcuts::-webkit-scrollbar{display:none}
+  .mobile-shortcuts a{flex:0 0 auto;display:inline-flex;align-items:center;min-height:38px;padding:7px 11px;border-radius:20px;background:#26364e;color:#edf3fb;text-decoration:none;font-size:13px}
+  .card h3{font-size:17px}
+  .card h4{font-size:15px}
+  .muted,small{line-height:1.5}
+  button{min-height:44px;padding:11px 13px}
+  form{gap:7px}
+  form button{flex:1 1 auto}
+  form select,form input:not([type=hidden]){width:100%;min-width:0}
+  .scroll{border-radius:8px}
+  .scroll table{min-width:640px;font-size:12px}
+  .scroll th,.scroll td{padding:9px 8px}
+  #history-chart{height:280px}
+  #historical-chart-panel>div[style*="display:flex"]{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+  #historical-chart-panel>div[style*="display:flex"] label{font-size:12px}
+  #historical-chart-panel>div[style*="display:flex"] select,
+  #historical-chart-panel>div[style*="display:flex"] input,
+  #historical-chart-panel>div[style*="display:flex"] button{width:100%;min-width:0}
+  #chart-symbol{grid-column:span 2}
+  #load-history-chart{grid-column:span 2}
+  #binance-account-panel a{overflow-wrap:anywhere}
+}
+@media(max-width:380px){
+  header,.card{padding:11px}
+  .grid{gap:6px}
+  .metric{font-size:18px}
+  .pill{font-size:11px;padding:5px 7px}
+  .mobile-shortcuts a{padding:7px 9px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style></head><body><main>
 <header><h1>⚡ Kripto AI Trader</h1><small>Binance Global + Binance TR Spot · Çift borsa analiz paneli</small><p><span class="pill">{{'BOT ÇALIŞIYOR' if bot_enabled else 'BOT DURDURULDU'}}</span> <span class="pill">{{'GERÇEK' if state.mode=='live' else 'SANAL'}}</span></p></header>
+<nav class="mobile-shortcuts" aria-label="Hızlı gezinme">
+<a href="#ai-engine-panel">Yapay zekâ</a>
+<a href="#global-market-panel">Global</a>
+<a href="#tr-market-panel">Binance TR</a>
+<a href="#historical-chart-panel">Grafik</a>
+<a href="#positions-panel">Pozisyonlar</a>
+<a href="#trade-history-panel">İşlem geçmişi</a>
+</nav>
 <section class="card" id="ai-engine-panel"><h3>🧠 Hibrit yapay zekâ karar motoru</h3>
 <p class="muted">LightGBM, Global ve TR geçmiş mum verilerinden 1 saatlik yön olasılıklarını öğrenir. Eğitilmiş model hazır olduğunda sanal işlemlerde AI BUY onayı aranır.</p>
 <p>Makine öğrenmesi: <span class="pill">{{'EĞİTİLMİŞ' if ai_status.ready else 'HENÜZ EĞİTİLMEDİ'}}</span> · Llama 3.2: <span class="pill">{{'BAĞLANTI TANIMLI' if ai_status.llama_configured else 'BAĞLANTI BEKLİYOR'}}</span></p>
@@ -53,8 +127,8 @@
 <div class="grid"><section class="card"><small>Sanal bakiye · {{portfolio_exchange|upper}} / {{portfolio_quote}}</small><div class="metric">{{'%.2f'|format(balance)}} {{portfolio_quote}}</div></section><section class="card"><small>Kapanan işlem</small><div class="metric">{{stats.total or 0}}</div></section><section class="card"><small>Gerçekleşen K/Z</small><div class="metric">${{'%.2f'|format(stats.pnl or 0)}}</div></section><section class="card"><small>Açık pozisyon</small><div class="metric">{{positions|length}}</div></section></div>
 <section class="card"><h3>Bağımsız sanal portföyler</h3><p class="muted">Her borsanın ve para biriminin nakit bakiyesi ayrı tutulur.</p><div class="grid" id="portfolio-summary"><div class="metric">Yükleniyor…</div></div></section>
 <section class="card"><h3>Bot ve risk kontrolü</h3><form method="post" action="/control"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><button name="action" value="start">Başlat</button><button class="stop" name="action" value="stop">Durdur</button></form><form method="post" action="/control"><input type="hidden" name="csrf_token" value="{{csrf_token()}}">{% if risk_emergency_stop %}<button class="stop" name="action" value="emergency_resume">Acil durdurmayı kaldır</button>{% else %}<button class="stop" name="action" value="emergency_stop" onclick="return confirm('Acil durdurma etkinleştirilsin mi? Yeni pozisyon girişleri engellenecek; açık pozisyon takibi devam edecek.')">ACİL DURDURMA</button>{% endif %}</form><form method="post" action="/scan"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><button>Şimdi tara</button></form><p class="muted">Durum: {{state.market_status}} · Son tarama: {{state.last_scan or 'Henüz yok'}}</p>{% if risk_emergency_stop %}<p class="bad"><b>ACİL DURDURMA AKTİF:</b> Yeni pozisyon açılamaz. Açık pozisyonların stop/hedef takibi sürer.</p>{% endif %}{% if state.scan_error %}<p class="bad">{{state.scan_error}}</p>{% endif %}<h4>Risk sınırları</h4><p class="muted">İşlem başına azami risk: %{{(risk_per_trade*100)|round(2)}} · Günlük azami zarar: %{{(max_daily_loss*100)|round(2)}} · Açık pozisyon sınırı: {{max_positions}} · Ardışık 3 zarar sonrası bekleme: 60 dakika · BTC yaklaşık 1 dakikada %2,5 hareket ederse 15 dakika yeni giriş molası</p><p class="muted">Gerçek emirler kapalıdır. Acil durdurma yalnızca yeni sanal girişleri engeller; açık pozisyon korumalarını kapatmaz.</p></section>
-<section class="card"><h3>Coin tarayıcı</h3><p class="muted" id="live-price-status">Canlı fiyat bağlantısı hazırlanıyor…</p><p class="muted">Sunucu fiyat akışı: <span id="global-server-feed-status">Veri bekleniyor…</span></p><p class="muted" id="global-scan-status">İlk piyasa taraması bekleniyor.</p><div class="scroll"><table><tr><th>Coin</th><th>Güncel fiyat (USDT)</th><th>Skor</th><th>RSI</th><th>Trend</th><th>Analiz</th></tr><tbody id="global-market-body">{% for s in state.signals %}<tr><td>{{s.symbol}}</td><td data-live-symbol="{{s.symbol}}">{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td>{{s.rsi}}</td><td>{{s.trend}}</td><td>{{' · '.join(s.reasons[:2])}} · Kaynak: {{s.price_source or 'Bilinmiyor'}}</td></tr>{% else %}<tr><td colspan="6">İlk piyasa taraması bekleniyor.</td></tr>{% endfor %}</tbody></table></div></section>
-<section class="card"><h3>🇹🇷 Binance TR coin tarayıcı</h3><p class="muted" id="tr-market-status">Binance TR canlı fiyat akışı kontrol ediliyor… · Son tarama: <span id="tr-scan-time">{{state.tr_last_scan or 'Henüz yok'}}</span></p><p class="muted">Sunucu fiyat akışı: <span id="tr-server-feed-status">Veri bekleniyor…</span></p><p class="muted">Teknik analiz mumları: <span id="tr-kline-feed-status">Veri bekleniyor…</span></p><p class="muted" id="tr-kline-symbol-status">Parite bazında mum geçmişi bekleniyor…</p><p class="bad" id="tr-scan-error">{% if state.tr_scan_error %}Tarama uyarısı: {{state.tr_scan_error}}{% endif %}</p><div class="scroll"><table><tr><th>Parite</th><th>Canlı fiyat (parite para birimi)</th><th>Skor</th><th>RSI</th><th>Trend</th><th>Analiz</th></tr><tbody id="tr-market-body">{% for s in state.tr_signals %}<tr><td>{{s.pair}}</td><td data-tr-live-symbol="{{s.raw_symbol}}" data-tr-quote="{{s.quote_asset}}">{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td>{{s.rsi}}</td><td>{{s.trend}}</td><td>{{' · '.join(s.reasons[:2])}} · Mum kaynağı: {{s.data_source or 'Binance TR'}}</td></tr>{% else %}<tr><td colspan="6">Binance TR ilk piyasa taraması bekleniyor.</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="card" id="global-market-panel"><h3>Coin tarayıcı</h3><p class="muted" id="live-price-status">Canlı fiyat bağlantısı hazırlanıyor…</p><p class="muted">Sunucu fiyat akışı: <span id="global-server-feed-status">Veri bekleniyor…</span></p><p class="muted" id="global-scan-status">İlk piyasa taraması bekleniyor.</p><div class="scroll"><table><tr><th>Coin</th><th>Güncel fiyat (USDT)</th><th>Skor</th><th>RSI</th><th>Trend</th><th>Analiz</th></tr><tbody id="global-market-body">{% for s in state.signals %}<tr><td>{{s.symbol}}</td><td data-live-symbol="{{s.symbol}}">{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td>{{s.rsi}}</td><td>{{s.trend}}</td><td>{{' · '.join(s.reasons[:2])}} · Kaynak: {{s.price_source or 'Bilinmiyor'}}</td></tr>{% else %}<tr><td colspan="6">İlk piyasa taraması bekleniyor.</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="card" id="tr-market-panel"><h3>🇹🇷 Binance TR coin tarayıcı</h3><p class="muted" id="tr-market-status">Binance TR canlı fiyat akışı kontrol ediliyor… · Son tarama: <span id="tr-scan-time">{{state.tr_last_scan or 'Henüz yok'}}</span></p><p class="muted">Sunucu fiyat akışı: <span id="tr-server-feed-status">Veri bekleniyor…</span></p><p class="muted">Teknik analiz mumları: <span id="tr-kline-feed-status">Veri bekleniyor…</span></p><p class="muted" id="tr-kline-symbol-status">Parite bazında mum geçmişi bekleniyor…</p><p class="bad" id="tr-scan-error">{% if state.tr_scan_error %}Tarama uyarısı: {{state.tr_scan_error}}{% endif %}</p><div class="scroll"><table><tr><th>Parite</th><th>Canlı fiyat (parite para birimi)</th><th>Skor</th><th>RSI</th><th>Trend</th><th>Analiz</th></tr><tbody id="tr-market-body">{% for s in state.tr_signals %}<tr><td>{{s.pair}}</td><td data-tr-live-symbol="{{s.raw_symbol}}" data-tr-quote="{{s.quote_asset}}">{{'%.8f'|format(s.price)}}</td><td>{{s.score}}/100</td><td>{{s.rsi}}</td><td>{{s.trend}}</td><td>{{' · '.join(s.reasons[:2])}} · Mum kaynağı: {{s.data_source or 'Binance TR'}}</td></tr>{% else %}<tr><td colspan="6">Binance TR ilk piyasa taraması bekleniyor.</td></tr>{% endfor %}</tbody></table></div></section>
 <section class="card" id="historical-chart-panel"><h3>📈 Coin geçmiş grafikleri</h3>
 <p class="muted">Seçtiğin borsanın kendi geçmiş mum verileri gösterilir. TR 15 dk grafiği canlı mum akışından oluşur; ilk açılışta henüz birikmiş mum sayısı kadar veri görünür.</p>
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0">
@@ -77,8 +151,8 @@
 <div class="scroll"><table><thead><tr><th>Coin / Borsa</th><th>Fırsat puanı</th><th>5 bileşen puanı</th><th>Yükseliş başlangıç sinyalleri</th><th>Giriş bölgesi</th><th>Stop / Risk</th><th>Hedef 1</th><th>Hedef 2</th><th>Hedef 3</th><th>Güvenilirlik</th><th>Sahte hareket riski</th></tr></thead><tbody id="opportunity-engine-body"><tr><td colspan="11">Henüz yeterli veri yok.</td></tr></tbody></table></div>
 <p class="muted">Alım baskısı, canlı en iyi alış/satış kademelerindeki görünen miktar dengesinden türetilir; gerçekleşmiş market-alış işlemi veya tüm emir defteri değildir. Hacim oranı, 24 saatlik kayan kotasyon hacminin pozitif farkından yaklaşık hesaplanır. Giriş/stop/hedefler teknik senaryodur, gerçekleşme garantisi değildir.</p>
 <p class="muted">Model durumu: Açıklanabilir çok faktörlü risk skoru aktif. Eğitilmiş LightGBM olasılığı bu canlı veri akışına henüz bağlanmadı; puan, doğrulanmış yükseliş olasılığı değildir.</p></section>
-<section class="card"><h3>Açık pozisyonlar <small id="position-count"></small></h3><p class="muted">Anlık kâr/zarar tahmini; işlem ücretleri dâhil. İz süren stop, +1R seviyesinden sonra devreye girer. <span id="position-feed-status">Fiyat akışı kontrol ediliyor…</span></p><div class="scroll"><table><thead><tr><th>Borsa / Parite</th><th>Giriş</th><th>Anlık</th><th>Miktar</th><th>Açık K/Z</th><th>Koruma stopu</th><th>Hedef</th><th>En yüksek</th><th>Mod</th></tr></thead><tbody id="positions-body">{% for t in positions %}<tr><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.5f'|format(t.amount)}}</td><td>—</td><td>{{'%.6f'|format(t.trailing_stop or t.stop)}}</td><td>{{'%.6f'|format(t.target)}}</td><td>{{'%.6f'|format(t.high_water or t.entry)}}</td><td>{{t.mode}}</td></tr>{% else %}<tr><td colspan="9">Açık pozisyon yok.</td></tr>{% endfor %}</tbody></table></div></section>
-<section class="card"><h3>İşlem geçmişi</h3><div class="scroll"><table><tr><th>Tarih</th><th>Borsa / Parite</th><th>Coin</th><th>Giriş</th><th>Çıkış</th><th>K/Z</th><th>Durum</th><th>Neden</th></tr>{% for t in trades %}<tr><td>{{t.opened_at[:16]}}</td><td>{{(t.exchange or 'global')|upper}} / {{t.quote_asset or 'USDT'}}</td><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.exit) if t.exit else '-'}}</td><td>{{'%.3f'|format(t.pnl)}}</td><td>{{t.status}}</td><td>{{t.reason or '-'}}</td></tr>{% else %}<tr><td colspan="8">Henüz işlem yok.</td></tr>{% endfor %}</table></div></section>
+<section class="card" id="positions-panel"><h3>Açık pozisyonlar <small id="position-count"></small></h3><p class="muted">Anlık kâr/zarar tahmini; işlem ücretleri dâhil. İz süren stop, +1R seviyesinden sonra devreye girer. <span id="position-feed-status">Fiyat akışı kontrol ediliyor…</span></p><div class="scroll"><table><thead><tr><th>Borsa / Parite</th><th>Giriş</th><th>Anlık</th><th>Miktar</th><th>Açık K/Z</th><th>Koruma stopu</th><th>Hedef</th><th>En yüksek</th><th>Mod</th></tr></thead><tbody id="positions-body">{% for t in positions %}<tr><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.5f'|format(t.amount)}}</td><td>—</td><td>{{'%.6f'|format(t.trailing_stop or t.stop)}}</td><td>{{'%.6f'|format(t.target)}}</td><td>{{'%.6f'|format(t.high_water or t.entry)}}</td><td>{{t.mode}}</td></tr>{% else %}<tr><td colspan="9">Açık pozisyon yok.</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="card" id="trade-history-panel"><h3>İşlem geçmişi</h3><div class="scroll"><table><tr><th>Tarih</th><th>Borsa / Parite</th><th>Coin</th><th>Giriş</th><th>Çıkış</th><th>K/Z</th><th>Durum</th><th>Neden</th></tr>{% for t in trades %}<tr><td>{{t.opened_at[:16]}}</td><td>{{(t.exchange or 'global')|upper}} / {{t.quote_asset or 'USDT'}}</td><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.exit) if t.exit else '-'}}</td><td>{{'%.3f'|format(t.pnl)}}</td><td>{{t.status}}</td><td>{{t.reason or '-'}}</td></tr>{% else %}<tr><td colspan="8">Henüz işlem yok.</td></tr>{% endfor %}</table></div></section>
 <p class="muted">Bilgilendirme: Sinyaller kural tabanlıdır, yatırım tavsiyesi veya kâr garantisi değildir. Canlı emirler bu dağıtımda kapalıdır. Ücretsiz sunucuda yerel SQLite verileri yeniden başlatmalarda kaybolabilir.</p><p><a href="/api/status" style="color:#6ba8ff">API durum verisi</a> · <a href="/api/trades" style="color:#6ba8ff">İşlem verisi</a></p><script>
 (function(){
  const body=document.getElementById("opportunity-engine-body");
