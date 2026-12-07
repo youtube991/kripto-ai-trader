@@ -1271,6 +1271,11 @@ def start_tr_kline_websocket():
 
 TR_DATA_SERVICE_URL = os.getenv("TR_DATA_SERVICE_URL", "").rstrip("/")
 TR_DATA_SERVICE_TOKEN = os.getenv("TR_DATA_SERVICE_TOKEN", "")
+# Stop hammering the TR collector when its upstream explicitly rejects this server route (451).
+TR_DATA_SERVICE_COOLDOWN_SECONDS = max(300, int(os.getenv("TR_DATA_SERVICE_COOLDOWN_SECONDS", "1800")))
+tr_data_service_backoff_until = 0.0
+tr_data_service_backoff_reason = ""
+tr_data_service_backoff_lock = threading.RLock()
 GLOBAL_DATA_SERVICE_URL = os.getenv("GLOBAL_DATA_SERVICE_URL", "").rstrip("/")
 GLOBAL_DATA_SERVICE_TOKEN = os.getenv("GLOBAL_DATA_SERVICE_TOKEN", "")
 
@@ -1331,6 +1336,14 @@ def get_tr_collector_klines(symbol, interval="15m", limit=120):
     """Fetch exchange-native TR candles through the separately hosted collector."""
     if not TR_DATA_SERVICE_URL or not TR_DATA_SERVICE_TOKEN:
         return None
+    global tr_data_service_backoff_until, tr_data_service_backoff_reason
+    with tr_data_service_backoff_lock:
+        remaining = tr_data_service_backoff_until - time.monotonic()
+        if remaining > 0:
+            raise RuntimeError(
+                "Binance TR veri servisi upstream HTTP 451 nedeniyle geçici beklemede "
+                f"({int(remaining)} sn); yetkili veri yolu bekleniyor."
+            )
     market_symbol = str(symbol).replace("_", "").upper()
     response = requests.get(
         TR_DATA_SERVICE_URL + "/v1/tr-klines",
@@ -1343,7 +1356,28 @@ def get_tr_collector_klines(symbol, interval="15m", limit=120):
             detail = response.json()
         except Exception:
             detail = (getattr(response, "text", "") or "")[:160]
-        raise RuntimeError(f"Bağımsız TR veri servisi HTTP {response.status_code}: {str(detail)[:180]}")
+        detail_text = str(detail)
+        # The collector wraps upstream Binance TR errors as HTTP 503. If the
+        # upstream payload contains 451, cool down the entire collector rather
+        # than repeating the same doomed request for every symbol every scan.
+        upstream_451 = response.status_code == 451 or (
+            response.status_code == 503
+            and "451" in detail_text
+            and "upstream" in detail_text.lower()
+        )
+        if upstream_451:
+            with tr_data_service_backoff_lock:
+                tr_data_service_backoff_until = max(
+                    tr_data_service_backoff_until,
+                    time.monotonic() + TR_DATA_SERVICE_COOLDOWN_SECONDS,
+                )
+                tr_data_service_backoff_reason = "upstream HTTP 451"
+            log.error(
+                "Binance TR veri servisi upstream HTTP 451 döndürdü; "
+                "aynı taramada tekrar denenmeyecek, %s saniye devre kesici etkin.",
+                TR_DATA_SERVICE_COOLDOWN_SECONDS,
+            )
+        raise RuntimeError(f"Bağımsız TR veri servisi HTTP {response.status_code}: {detail_text[:180]}")
     payload = response.json()
     if not isinstance(payload, dict) or payload.get("ok") is not True:
         raise RuntimeError("Bağımsız TR veri servisi geçerli yanıt vermedi.")
