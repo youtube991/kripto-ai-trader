@@ -1039,3 +1039,33 @@ class AppSmokeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InfrastructureRouteTests(unittest.TestCase):
+    def test_readiness_endpoint_is_public_and_checks_database(self):
+        response = trader.app.test_client().get("/health/ready")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"ok": True, "ready": True})
+
+    def test_readiness_returns_503_when_database_is_unavailable(self):
+        with patch.object(trader, "db", side_effect=RuntimeError("database offline")):
+            response = trader.app.test_client().get("/health/ready")
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(response.get_json()["ready"])
+
+    def test_infrastructure_diagnostics_requires_authentication(self):
+        response = trader.app.test_client().get("/api/infra/diagnostics")
+        self.assertEqual(response.status_code, 401)
+
+    def test_infrastructure_diagnostics_is_read_only_and_redacts_credentials(self):
+        auth = "Basic " + base64.b64encode(b"user:ci-test-password").decode()
+        response = trader.app.test_client().get("/api/infra/diagnostics", headers={"Authorization": auth})
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertTrue(body["ok"])
+        report = body["diagnostics"]
+        self.assertIn(report["backend"], {"sqlite", "postgresql"})
+        self.assertFalse(report["credentials_exposed"])
+        self.assertFalse(report["trading_actions_performed"])
+        self.assertNotIn("DATABASE_URL", str(body))
+        self.assertNotIn("password", str(body).lower())

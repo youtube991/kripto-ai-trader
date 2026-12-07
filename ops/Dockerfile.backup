@@ -1,0 +1,8 @@
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /backup
+COPY requirements-backup.txt .
+RUN pip install --no-cache-dir -r requirements-backup.txt
+COPY ops/backup_postgres.py .
+CMD ["python", "backup_postgres.py"]
