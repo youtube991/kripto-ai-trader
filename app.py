@@ -7,6 +7,7 @@ import requests
 import ai_engine
 import opportunity_engine
 import simulated_order_engine
+import simulation_resilience
 
 try:
     import websocket
@@ -1892,6 +1893,14 @@ def current_price_mark(symbol, exchange_name="global"):
 def current_price(symbol, exchange_name="global"):
     return current_price_mark(symbol, exchange_name)[0]
 
+def venue_cost_config(exchange_name="global"):
+    """Venue-specific paper execution costs; legacy settings remain the safe fallback."""
+    venue = "tr" if str(exchange_name).lower() == "tr" else "global"
+    fee = float(os.getenv(f"TRADING_FEE_RATE_{venue.upper()}", str(TRADING_FEE_RATE)))
+    slippage = float(os.getenv(f"SIMULATED_SLIPPAGE_{venue.upper()}", str(SIMULATED_SLIPPAGE)))
+    return simulation_resilience.execution_cost(venue, fee, slippage)
+
+
 def balance_key(exchange_name, quote_asset):
     return f"paper_balance_{exchange_name}_{quote_asset}"
 
@@ -1932,7 +1941,8 @@ def portfolio_daily_pnl(exchange_name="global", quote_asset="USDT"):
             return None
         current = float(mark["price"])
         qty = float(trade["amount"])
-        total += (current-float(trade["entry"]))*qty-float(trade["entry_fee"] or 0)-current*qty*TRADING_FEE_RATE
+        fee_rate = venue_cost_config(exchange_name)["fee_rate"]
+        total += (current-float(trade["entry"]))*qty-float(trade["entry_fee"] or 0)-current*qty*fee_rate
     return total
 
 def record_equity(exchange_name="global", quote_asset="USDT"):
@@ -2044,13 +2054,14 @@ def open_paper_trade(signal, exchange_name="global"):
     if len(existing) >= MAX_POSITIONS or any(p["symbol"] == symbol for p in existing):
         return False
     price = float(signal["price"])
+    costs = venue_cost_config(exchange_name)
     atr_pct = float((signal.get("indicators") or {}).get("atr_pct") or 1.4) / 100
     stop_pct = min(0.04, max(0.012, atr_pct*1.8))
     if balance <= 0: return False
     notional = min((balance*RISK_PER_TRADE)/stop_pct, balance*0.25)
-    entry_price = price*(1+SIMULATED_SLIPPAGE)
+    entry_price = price*(1+costs["slippage"])
     qty = notional/entry_price
-    entry_fee = notional*TRADING_FEE_RATE
+    entry_fee = notional*costs["fee_rate"]
     if notional < (10 if quote_asset == "USDT" else 100) or notional+entry_fee > balance: return False
     stop, target = entry_price*(1-stop_pct), entry_price*(1+stop_pct*2)
     key = balance_key(exchange_name, quote_asset)
@@ -2075,12 +2086,13 @@ def close_trade(trade, price, reason):
         log.error("Canlı pozisyon kapatma engellendi; borsa hesabı manuel kontrol edilmeli.")
         return False
     qty, entry = float(trade["amount"]), float(trade["entry"])
-    exit_price = float(price)*(1-SIMULATED_SLIPPAGE)
-    exit_fee = exit_price*qty*TRADING_FEE_RATE
-    entry_fee = float(trade["entry_fee"] or 0)
-    pnl = (exit_price-entry)*qty-entry_fee-exit_fee
     exchange_name = trade["exchange"] or "global"
     quote_asset = trade["quote_asset"] or "USDT"
+    costs = venue_cost_config(exchange_name)
+    exit_price = float(price)*(1-costs["slippage"])
+    exit_fee = exit_price*qty*costs["fee_rate"]
+    entry_fee = float(trade["entry_fee"] or 0)
+    pnl = (exit_price-entry)*qty-entry_fee-exit_fee
     key = balance_key(exchange_name, quote_asset)
     with db() as c:
         cur = c.execute("""UPDATE trades SET exit=?,pnl=?,status='CLOSED',closed_at=?,reason=?,
@@ -2122,8 +2134,9 @@ def manage_positions():
             high_water = max(float(trade["high_water"] or entry), price)
             peak_pct = max(float(trade["peak_pnl_pct"] or 0), (high_water/entry-1)*100)
             trailing = float(trade["trailing_stop"] or 0)
+            fee_rate = venue_cost_config(exchange_name)["fee_rate"]
             if TRAILING_STOP_ENABLED and high_water >= entry+risk_unit:
-                trailing = max(trailing, entry+entry*TRADING_FEE_RATE*2, high_water-risk_unit)
+                trailing = max(trailing, entry+entry*fee_rate*2, high_water-risk_unit)
             effective_stop = max(initial_stop, trailing)
             with position_price_lock:
                 position_price_cache[(exchange_name, trade["symbol"])] = {
@@ -2549,8 +2562,9 @@ def api_positions():
         item["price_stale"] = age > 30
         # Never present the entry price as if it were a live mark when no fresh quote exists.
         item["current_price"] = None if item["price_stale"] else current
+        fee_rate = venue_cost_config(exchange_name)["fee_rate"]
         item["unrealized_pnl"] = None if item["price_stale"] else (
-            (current-entry)*qty-float(item.get("entry_fee") or 0)-current*qty*TRADING_FEE_RATE
+            (current-entry)*qty-float(item.get("entry_fee") or 0)-current*qty*fee_rate
         )
         item["unrealized_pct"] = None if item["price_stale"] else (((current/entry)-1)*100 if entry else 0)
         item["exchange"] = exchange_name
@@ -2778,6 +2792,46 @@ self.addEventListener('activate', event => event.waitUntil(self.clients.claim())
 // Network-only: authenticated trading data is deliberately never cached on a device.
 self.addEventListener('fetch', event => { if (event.request.method !== 'GET') return; });"""
     return Response(js, mimetype="application/javascript", headers={"Service-Worker-Allowed": "/"})
+
+@app.get("/api/simulation/resilience")
+def simulation_resilience_report():
+    """Read-only diagnostics for isolated paper portfolios and live public market feeds."""
+    settings = {}
+    with db() as c:
+        rows = c.execute("SELECT key,value FROM settings WHERE key LIKE 'paper_balance_%'").fetchall()
+        settings = {row["key"]: row["value"] for row in rows}
+        trade_rows = c.execute("SELECT exchange,quote_asset,status,pnl FROM trades").fetchall()
+    audit = simulation_resilience.audit_portfolio_isolation(
+        settings, [dict(row) for row in trade_rows]
+    )
+    def feed_status(connected, last_message, message_count):
+        age = None
+        if last_message:
+            try:
+                stamp = datetime.fromisoformat(str(last_message).replace("Z", "+00:00"))
+                age = max(0.0, (datetime.now(timezone.utc) - stamp).total_seconds())
+            except (TypeError, ValueError):
+                age = None
+        return {"connected": bool(connected), "last_message_at": last_message,
+                "message_age_seconds": round(age, 2) if age is not None else None,
+                "messages": int(message_count or 0),
+                "stale": age is None or age > 60}
+    feeds = {
+        "global": feed_status(global_ws_connected, global_ws_last_message_at, global_ws_total_messages),
+        "tr": feed_status(tr_ws_connected, tr_ws_last_message_at, tr_ws_total_messages),
+        "tr_klines": feed_status(tr_ws_kline_connected, tr_ws_kline_last_message_at, tr_ws_kline_total_messages),
+        "tr_position_book": feed_status(tr_position_book_connected, None, 0),
+    }
+    costs = {"global": venue_cost_config("global"), "tr": venue_cost_config("tr")}
+    uptime = simulation_resilience.monitor.snapshot()
+    uptime["feeds"] = feeds
+    report = {"generated_at": now(), "simulation_only": True,
+              "exchange_orders_sent": False, "portfolio_audit": audit,
+              "cost_model": costs, "uptime": uptime,
+              "stale_feeds": [name for name, item in feeds.items() if item["stale"]]}
+    report["health"] = "warning" if report["stale_feeds"] or not audit["ok"] else "ok"
+    return jsonify(report)
+
 
 @app.get("/health")
 def health():
