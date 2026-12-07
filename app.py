@@ -2803,7 +2803,7 @@ def _pwa_icon_png(size):
     def chunk(kind, data):
         payload = kind + data
         return struct.pack(">I", len(data)) + payload + struct.pack(">I", zlib.crc32(payload) & 0xffffffff)
-    png = b"\\x89PNG\\r\\n\\x1a\\n"
+    png = b"\x89PNG\\r\\n\\x1a\\n"
     png += chunk(b"IHDR", struct.pack(">2I5B", size, size, 8, 2, 0, 0, 0))
     png += chunk(b"IDAT", zlib.compress(bytes(rows), 9))
     png += chunk(b"IEND", b"")
