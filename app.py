@@ -671,6 +671,7 @@ def update_global_websocket_prices(message):
                 global_ws_last_message_at = now()
                 global_ws_last_event_at = latest_event_at
                 global_ws_total_messages += 1
+                simulation_resilience.monitor.record("global", "message")
                 if global_ws_total_messages == 1 or global_ws_total_messages % 300 == 0:
                     log.info("Binance Global WebSocket veri alıyor: %s geçerli parite güncellendi; toplam mesaj=%s.",
                              updated, global_ws_total_messages)
@@ -693,17 +694,20 @@ def global_websocket_worker():
                 global global_ws_connected
                 delay = 5
                 global_ws_connected = True
+                simulation_resilience.monitor.record("global", "connected")
                 log.info("Binance Global canlı fiyat WebSocket bağlantısı kuruldu.")
 
             def on_message(ws, message):
                 update_global_websocket_prices(message)
 
             def on_error(ws, error):
+                simulation_resilience.monitor.record("global", "error", str(error))
                 log.warning("Binance Global WebSocket bağlantı hatası: %s", str(error)[:180])
 
             def on_close(ws, status_code, message):
                 global global_ws_connected
                 global_ws_connected = False
+                simulation_resilience.monitor.record("global", "disconnected")
                 log.warning("Binance Global WebSocket bağlantısı kapandı: %s %s", status_code, str(message or "")[:100])
 
             client = websocket.WebSocketApp(GLOBAL_WS_URL, on_open=on_open, on_message=on_message,
@@ -757,6 +761,7 @@ def update_tr_websocket_prices(message):
             tr_ws_last_event_at = latest_event_at
             tr_ws_last_message_symbol_count = updated
             tr_ws_total_messages += 1
+            simulation_resilience.monitor.record("tr", "message")
             if tr_ws_total_messages == 1 or tr_ws_total_messages % 300 == 0:
                 log.info("Binance TR WebSocket veri alıyor: %s geçerli parite güncellendi; toplam mesaj=%s.",
                          updated, tr_ws_total_messages)
@@ -909,17 +914,20 @@ def tr_websocket_worker():
                 global tr_ws_connected
                 delay = 5
                 tr_ws_connected = True
+                simulation_resilience.monitor.record("tr", "connected")
                 log.info("Binance TR canlı fiyat WebSocket bağlantısı kuruldu.")
 
             def on_message(ws, message):
                 update_tr_websocket_prices(message)
 
             def on_error(ws, error):
+                simulation_resilience.monitor.record("tr", "error", str(error))
                 log.warning("Binance TR WebSocket bağlantı hatası: %s", str(error)[:180])
 
             def on_close(ws, status_code, message):
                 global tr_ws_connected
                 tr_ws_connected = False
+                simulation_resilience.monitor.record("tr", "disconnected")
                 log.warning("Binance TR WebSocket bağlantısı kapandı: %s %s", status_code, str(message or "")[:100])
 
             client = websocket.WebSocketApp(TR_WS_URL, on_open=on_open, on_message=on_message,
@@ -1135,6 +1143,7 @@ def update_tr_websocket_klines(message):
             tr_ws_kline_last_message_monotonic = time.monotonic()
             tr_ws_kline_symbol_last_message_monotonic[symbol] = tr_ws_kline_last_message_monotonic
             tr_ws_kline_total_messages += 1
+            simulation_resilience.monitor.record("tr_klines", "message")
         if item["closed"]:
             try:
                 persist_tr_candle(symbol, interval, item)
@@ -1209,17 +1218,20 @@ def tr_kline_websocket_worker():
                 global tr_ws_kline_connected
                 delay = 10
                 tr_ws_kline_connected = True
+                simulation_resilience.monitor.record("tr_klines", "connected")
                 log.info("Binance TR 15 dk mum WebSocket bağlantısı kuruldu: %s parite.", len(symbols))
 
             def on_message(ws, message):
                 update_tr_websocket_klines(message)
 
             def on_error(ws, error):
+                simulation_resilience.monitor.record("tr_klines", "error", str(error))
                 log.warning("Binance TR mum WebSocket hatası: %s", str(error)[:180])
 
             def on_close(ws, status_code, message):
                 global tr_ws_kline_connected
                 tr_ws_kline_connected = False
+                simulation_resilience.monitor.record("tr_klines", "disconnected")
                 log.warning("Binance TR mum WebSocket kapandı: %s %s", status_code, str(message or "")[:100])
 
             client = websocket.WebSocketApp(url, on_open=on_open, on_message=on_message,
