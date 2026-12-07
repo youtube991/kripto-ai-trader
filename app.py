@@ -57,7 +57,8 @@ tr_symbol_price_cache_lock = threading.RLock()
 TR_API_MIN_SPACING = max(1.5, float(os.getenv("BINANCE_TR_MIN_REQUEST_SPACING_SECONDS", "2.0")))
 TR_KLINES_CACHE_SECONDS = max(60, int(os.getenv("BINANCE_TR_KLINES_CACHE_SECONDS", "300")))
 # Subscribe more than a handful of liquid TR markets so candle history warms in parallel.
-TR_KLINE_SUBSCRIPTION_LIMIT = max(3, min(20, int(os.getenv("TR_KLINE_SUBSCRIPTION_LIMIT", "10"))))
+# Keep at least ten liquid TR markets in the candle stream; cap at twenty to avoid oversized combined-stream URLs.
+TR_KLINE_SUBSCRIPTION_LIMIT = max(10, min(20, int(os.getenv("TR_KLINE_SUBSCRIPTION_LIMIT", "20"))))
 TR_WS_URL = os.getenv("BINANCE_TR_WS_URL", "wss://stream-cloud.binance.tr/ws/!miniTicker@arr")
 GLOBAL_WS_URL = os.getenv("BINANCE_GLOBAL_WS_URL", "wss://stream.binance.com:9443/ws/!miniTicker@arr")
 global_ws_prices = {}
