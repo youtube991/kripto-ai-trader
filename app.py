@@ -86,6 +86,7 @@ tr_position_book_lock = threading.RLock()
 tr_position_book_symbols = set()
 tr_position_book_client = None
 tr_position_book_connected = False
+tr_position_book_last_message_at = None
 tr_position_book_thread_started = False
 tr_position_book_manager_started = False
 TR_WS_KLINE_BASE_URL = os.getenv("BINANCE_TR_KLINE_WS_URL", "wss://stream-cloud.binance.tr/stream")
@@ -807,6 +808,7 @@ def update_tr_position_book_prices(message):
                 "updated_at": updated_at, "received_monotonic": received,
             }
             tr_position_book_last_message_at = updated_at
+        simulation_resilience.monitor.record("tr_position_book", "message")
         return 1
     except (TypeError, ValueError, IndexError, KeyError) as exc:
         log.warning("Binance TR açık pozisyon order-book mesajı çözümlenemedi: %s", str(exc)[:140])
@@ -859,17 +861,20 @@ def tr_position_book_worker():
             def on_open(ws):
                 global tr_position_book_connected
                 tr_position_book_connected = True
+                simulation_resilience.monitor.record("tr_position_book", "connected")
                 log.info("Binance TR açık pozisyon order-book WebSocket bağlantısı kuruldu: %s", ",".join(symbols))
 
             def on_message(ws, message):
                 update_tr_position_book_prices(message)
 
             def on_error(ws, error):
+                simulation_resilience.monitor.record("tr_position_book", "error", str(error))
                 log.warning("Binance TR açık pozisyon order-book WebSocket hatası: %s", str(error)[:160])
 
             def on_close(ws, status_code, message):
                 global tr_position_book_connected
                 tr_position_book_connected = False
+                simulation_resilience.monitor.record("tr_position_book", "disconnected")
                 log.warning("Binance TR açık pozisyon order-book WebSocket kapandı: %s %s",
                             status_code, str(message or "")[:100])
 
