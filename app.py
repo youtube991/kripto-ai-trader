@@ -1149,7 +1149,7 @@ def update_tr_websocket_klines(message):
 
 
 def rank_tr_symbols_by_volume(markets, volume_snapshot, limit=3, max_age_seconds=90, now_monotonic=None):
-    """Return active TR symbols ranked by fresh 24h quote volume, never API list order."""
+    """Return TR symbols ranked by fresh 24h quote volume."""
     current = time.monotonic() if now_monotonic is None else now_monotonic
     eligible = {
         str(m.get("symbol") or "").replace("_", "").upper()
@@ -1167,6 +1167,32 @@ def rank_tr_symbols_by_volume(markets, volume_snapshot, limit=3, max_age_seconds
             ranked.append((symbol, volume))
     ranked.sort(key=lambda pair: pair[1], reverse=True)
     return [symbol.lower() for symbol, _ in ranked[:max(1, int(limit))]]
+
+
+def select_tr_kline_symbols(markets, volume_snapshot, limit=20, max_age_seconds=90, now_monotonic=None):
+    """Fill the kline subscription target from all enabled TR markets when mini-tickers are sparse.
+
+    Binance TR's !miniTicker@arr stream only emits symbols whose ticker changed.
+    Requiring every subscribed market to have a recent ticker therefore silently
+    reduces the scanner universe (often to five symbols). Prefer fresh volume-ranked
+    symbols, then fill remaining slots from the exchange's active market catalogue.
+    """
+    target = max(1, int(limit))
+    ranked = rank_tr_symbols_by_volume(
+        markets, volume_snapshot, target, max_age_seconds, now_monotonic
+    )
+    selected = list(ranked)
+    selected_set = {symbol.upper() for symbol in selected}
+    # get_binance_tr_symbols() already filters to enabled MAIN spot TRY/USDT pairs
+    # and sorts TRY markets first; preserve that deterministic exchange ordering.
+    for market in markets:
+        symbol = str(market.get("symbol") or "").replace("_", "").upper()
+        if symbol and symbol not in selected_set:
+            selected.append(symbol.lower())
+            selected_set.add(symbol)
+            if len(selected) >= target:
+                break
+    return selected[:target]
 
 
 def tr_kline_websocket_worker():
@@ -1191,13 +1217,13 @@ def tr_kline_websocket_worker():
                         str(symbol).replace("_", "").upper(): dict(item)
                         for symbol, item in tr_ws_prices.items()
                     }
-                symbols = rank_tr_symbols_by_volume(markets, volume_snapshot, TR_KLINE_SUBSCRIPTION_LIMIT)
-                if len(symbols) >= min(3, len(markets)):
+                symbols = select_tr_kline_symbols(markets, volume_snapshot, TR_KLINE_SUBSCRIPTION_LIMIT)
+                if len(symbols) >= min(TR_KLINE_SUBSCRIPTION_LIMIT, len(markets)):
                     break
                 time.sleep(1)
             if not symbols:
                 raise RuntimeError("Binance TR canlı hacim verisi gelmedi; mum aboneliği ertelendi")
-            log.info("Binance TR mum akışı en yüksek 24 saatlik hacimli %s pariteye bağlanıyor: %s", len(symbols), ",".join(symbols))
+            log.info("Binance TR mum akışı %s desteklenen pariteye bağlanıyor (önce güncel hacim sırası): %s", len(symbols), ",".join(symbols))
             streams = "/".join(f"{symbol}@kline_15m" for symbol in symbols)
             url = TR_WS_KLINE_BASE_URL + "?streams=" + streams
             with tr_ws_klines_lock:

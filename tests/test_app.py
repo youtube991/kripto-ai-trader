@@ -146,6 +146,19 @@ class AppSmokeTests(unittest.TestCase):
         self.assertGreaterEqual(trader.TR_KLINE_SUBSCRIPTION_LIMIT, 10)
         self.assertLessEqual(trader.TR_KLINE_SUBSCRIPTION_LIMIT, 20)
 
+    def test_tr_kline_selection_fills_target_when_min_ticker_stream_is_sparse(self):
+        markets = [{"symbol": f"COIN{i}_TRY", "quoteAsset": "TRY"} for i in range(1, 13)]
+        snapshot = {
+            "COIN2TRY": {"quote_volume": 9000, "received_monotonic": 995},
+            "COIN5TRY": {"quote_volume": 5000, "received_monotonic": 995},
+        }
+        selected = trader.select_tr_kline_symbols(
+            markets, snapshot, limit=10, max_age_seconds=90, now_monotonic=1000
+        )
+        self.assertEqual(len(selected), 10)
+        self.assertEqual(selected[:2], ["coin2try", "coin5try"])
+        self.assertEqual(len(set(selected)), 10)
+
     def test_binance_tr_volume_ranking_ignores_stale_ticker_data(self):
         markets = [{"symbol":"OLD_TRY"},{"symbol":"FRESH_TRY"}]
         snapshot = {
