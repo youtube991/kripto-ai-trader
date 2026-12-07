@@ -27,14 +27,14 @@ class PwaInstallTests(unittest.TestCase):
         response = self.client.get("/app-icon-180.png")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, "image/png")
-        self.assertTrue(response.data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"))
+        self.assertTrue(response.data.startswith(b"\x89PNG\\r\\n\\x1a\\n"))
 
     def test_android_icons_are_valid_png(self):
         for size in (192, 512):
             with self.subTest(size=size):
                 response = self.client.get(f"/app-icon-{size}.png")
                 self.assertEqual(response.status_code, 200)
-                self.assertTrue(response.data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"))
+                self.assertTrue(response.data.startswith(b"\x89PNG\\r\\n\\x1a\\n"))
 
     def test_service_worker_is_public_and_does_not_cache_private_data(self):
         response = self.client.get("/sw.js")
