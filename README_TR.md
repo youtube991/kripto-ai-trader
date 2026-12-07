@@ -72,3 +72,14 @@ python -m unittest discover -s tests -v
 - Gerçek Binance hesap mutabakatı için güvenli salt-okunur API bağlantısı ve gerçek borsa gerçekleşme kayıtları gerekir. Binance bağlantısı ertelendiği için bu işlem kapalıdır.
 - Gerçek emir gönderimi ve gerçek emir iptali kapalıdır.
 - Test: `python -m unittest discover -s tests -v`.
+
+
+## Simülasyon ve dayanıklılık test paketi
+
+- Global USDT, TR USDT ve TR TRY sanal portföyleri ayrı bakiye anahtarları ve borsa/quote alanlarıyla izlenir. `/api/simulation/resilience` salt-okunur denetimi bu üç portföyün bakiye ve işlem ayrımını raporlar.
+- Sanal işlem maliyetleri borsaya göre ayrı ayarlanabilir: `TRADING_FEE_RATE_GLOBAL`, `SIMULATED_SLIPPAGE_GLOBAL`, `TRADING_FEE_RATE_TR`, `SIMULATED_SLIPPAGE_TR`. Tanımlanmazsa mevcut `TRADING_FEE_RATE` ve `SIMULATED_SLIPPAGE` değerleri varsayılan olarak korunur. Bu değişkenler yalnızca sanal işlemleri etkiler.
+- Dayanıklılık raporu Global fiyat, TR fiyat ve TR mum WebSocket akışlarının bağlantı durumunu, son mesaj yaşını, mesaj sayısını, kopma/yeniden bağlanma ve hata sayaçlarını gösterir.
+- Rapor uç noktası: `GET /api/simulation/resilience`. Panelin mevcut parola koruması bu uç noktaya da uygulanır. Rapor salt-okunurdur; bakiye veya işlem kaydı değiştirmez ve borsaya emir göndermez.
+- Maliyet hesaplama ve portföy ayrımı yardımcıları `simulation_resilience.py` içinde izole tutulur; testleri mevcut test komutuyla çalıştırılır.
+- 24 saat, 72 saat ve 7 günlük kesintisiz çalışma testleri zaman tabanlı gözlemdir. Kod/CI testleri bu sürelerin geçtiğini kanıtlamaz; rapor uç noktası bu gözlem sırasında düzenli aralıklarla kaydedilmelidir. Render'ın yeniden başlatma/uyku davranışı uzun süreli testi kesintiye uğratabilir.
+- Bağlantı kopması senaryoları mevcut WebSocket yeniden bağlanma mekanizmasını ve sayaçları izler; gerçek borsa hesabı, API anahtarı veya gerçek emir gerekmez.
