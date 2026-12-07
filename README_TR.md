@@ -72,3 +72,13 @@ python -m unittest discover -s tests -v
 - Gerçek Binance hesap mutabakatı için güvenli salt-okunur API bağlantısı ve gerçek borsa gerçekleşme kayıtları gerekir. Binance bağlantısı ertelendiği için bu işlem kapalıdır.
 - Gerçek emir gönderimi ve gerçek emir iptali kapalıdır.
 - Test: `python -m unittest discover -s tests -v`.
+
+
+## Sunucu ve kalıcı veri altyapısı — Aşama 7
+
+- Render ana servisinde işlem geçmişi, sanal bakiyeler, mumlar ve simülasyon emir defteri için PostgreSQL kullanılır (DATABASE_URL mevcutsa). Container dosya sistemi kalıcı veri deposu kabul edilmez.
+- GET /health/ready veritabanı erişimini kontrol eder; DB erişilemezse 503 döndürür. Bu uç nokta yalnızca hazır/ değil bilgisini verir.
+- GET /api/infra/diagnostics parola korumalıdır; veritabanı türü, tablo satır sayıları, yaklaşık DB boyutu ve süreç çalışma süresini verir. API anahtarlarını, bağlantı URL'sini, bakiyeleri veya işlem ayrıntılarını döndürmez.
+- Harici PostgreSQL yedekleme aracı ops/backup_postgres.py ve ayrı ops/Dockerfile.backup içindedir. ops/STAGE7_RUNBOOK.md kurulum, saklama ve test geri yükleme prosedürünü açıklar.
+- Yedekleme işi henüz Render'a eklenmedi; hiçbir yedekleme servisi, ücretli kaynak veya secret otomatik oluşturulmaz. Çalıştırmak için S3 uyumlu harici depolama ve onaylanmış gizli değişkenler gerekir.
+- Ücretsiz Render PostgreSQL kaynaklarının süre sonu ve yedekleme sınırları nedeniyle veritabanı planı sona ermeden önce değerlendirilmelidir. Yedek alınmadan veritabanı silinmemeli veya yeniden oluşturulmamalıdır.
