@@ -83,9 +83,14 @@ class ResilienceMonitor:
             item = self.feeds.setdefault(feed, {"connected": False, "last_message_monotonic": None,
                                                 "last_event_at": None, "last_error": None,
                                                 "messages": 0, "disconnects": 0, "reconnects": 0})
+            previously_seen = item["last_event_at"] is not None
+            previously_connected = item["connected"]
             item["last_event_at"] = datetime.now(timezone.utc).isoformat()
             if event in {"connected", "reconnected"}:
                 item["connected"] = True
+                if event == "reconnected" or (event == "connected" and previously_seen and not previously_connected):
+                    item["reconnects"] += 1
+                    self.events["reconnects"] += 1
             elif event == "disconnected":
                 item["connected"] = False
                 item["disconnects"] += 1
@@ -96,9 +101,6 @@ class ResilienceMonitor:
             elif event == "error":
                 item["last_error"] = str(detail or "unspecified")[:240]
                 self.events["errors"] += 1
-            if event == "reconnected":
-                item["reconnects"] += 1
-                self.events["reconnects"] += 1
 
     def snapshot(self, stale_after_seconds: int = 60) -> dict[str, Any]:
         now_mono = time.monotonic()
