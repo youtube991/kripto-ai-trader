@@ -57,7 +57,11 @@ def main() -> int:
                                 capture_output=True, text=True, timeout=timeout, check=False)
         if verify.returncode != 0 or not verify.stdout.strip():
             raise RuntimeError("Backup archive validation failed; upload aborted.")
-        hasher = hashlib.sha256()\n        with dump_file.open("rb") as source:\n            for chunk in iter(lambda: source.read(1024 * 1024), b""):\n                hasher.update(chunk)\n        digest = hasher.hexdigest()
+        hasher = hashlib.sha256()
+        with dump_file.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                hasher.update(chunk)
+        digest = hasher.hexdigest()
         client = boto3.client("s3", endpoint_url=os.environ.get("BACKUP_S3_ENDPOINT_URL") or None,
                               region_name=region)
         with dump_file.open("rb") as stream:
