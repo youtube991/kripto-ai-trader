@@ -1,4 +1,4 @@
-<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1220"><link rel="manifest" href="/manifest.webmanifest"><title>Kripto AI Trader</title><style>
+<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1220"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" sizes="180x180" href="/app-icon-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="mobile-web-app-capable" content="yes"><title>Kripto AI Trader</title><style>
 :root{color-scheme:dark}body{margin:0;background:#0b1220;color:#edf3fb;font:15px system-ui;padding:16px}main{max-width:1050px;margin:auto}header,.card{background:#131e30;border:1px solid #29384d;border-radius:14px;padding:16px;margin:12px 0}h1{font-size:22px;margin:0 0 6px}.muted,small{color:#9aa9bd}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.metric{font-size:22px;font-weight:700}button{padding:10px 14px;border:0;border-radius:8px;background:#6ba8ff;color:#08111f;font-weight:bold;margin:4px}button.stop{background:#572a39;color:#fff}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:9px;border-bottom:1px solid #29384d}.scroll{overflow-x:auto}.good{color:#25c58a}.bad{color:#ff6577}.pill{background:#26364e;padding:6px 10px;border-radius:20px}.flash{padding:10px;background:#26364e;border-radius:8px;margin:8px 0}@media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}body{padding:9px}}
 /* Responsive layout: desktop remains unchanged; touch layouts adapt below. */
 *{box-sizing:border-box}
@@ -684,6 +684,14 @@ form button{flex:0 0 auto}
   refresh();
   setInterval(refresh, 10000);
 })();
+</script>
+<script>
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js", {scope: "/"})
+      .catch(() => {});
+  });
+}
 </script>
 
 </body></html>

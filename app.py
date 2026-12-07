@@ -1,4 +1,4 @@
-import os, time, threading, sqlite3, logging, secrets, json, hmac, hashlib
+import os, time, threading, sqlite3, logging, secrets, json, hmac, hashlib, struct, zlib
 from urllib.parse import urlencode
 from datetime import datetime, timezone, timedelta
 from functools import wraps
@@ -126,7 +126,9 @@ def csrf_protect():
 
 @app.before_request
 def protect_dashboard():
-    if request.path == "/health":
+    # Public PWA shell assets contain no account or trading data.
+    if (request.path in ("/health", "/manifest.webmanifest", "/app-icon.svg", "/sw.js")
+            or (request.path.startswith("/app-icon-") and request.path.endswith(".png"))):
         return None
     if not DASHBOARD_PASSWORD:
         return ("Dashboard password is not configured. Set DASHBOARD_PASSWORD in server environment.", 503)
@@ -2756,16 +2758,63 @@ def reconcile_test_order(order_id):
 @app.get("/manifest.webmanifest")
 def pwa_manifest():
     return jsonify({
+        "id": "/",
         "name": "Kripto AI Trader",
         "short_name": "Kripto Trader",
         "lang": "tr",
         "start_url": "/",
         "scope": "/",
         "display": "standalone",
+        "display_override": ["standalone"],
         "background_color": "#0b1220",
         "theme_color": "#0b1220",
-        "icons": [{"src": "/app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}]
+        "icons": [
+            {"src": "/app-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+            {"src": "/app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+            {"src": "/app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+        ]
     })
+
+def _pwa_icon_png(size):
+    # Small dependency-free RGB PNG generator for crisp iOS/Android home-screen icons.
+    points = [(0.22,0.67),(0.43,0.20),(0.56,0.47),(0.67,0.31),(0.82,0.68),
+              (0.66,0.68),(0.59,0.55),(0.50,0.73),(0.42,0.57),(0.34,0.72)]
+    def in_polygon(x, y):
+        inside = False
+        j = len(points) - 1
+        for i, (xi, yi) in enumerate(points):
+            xj, yj = points[j]
+            if ((yi > y) != (yj > y)) and x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi:
+                inside = not inside
+            j = i
+        return inside
+    rows = bytearray()
+    for py in range(size):
+        rows.append(0)
+        y = (py + 0.5) / size
+        for px in range(size):
+            x = (px + 0.5) / size
+            if (x - 0.73) ** 2 + (y - 0.73) ** 2 <= 0.075 ** 2:
+                rows.extend((37, 197, 138))
+            elif in_polygon(x, y):
+                rows.extend((107, 168, 255))
+            else:
+                rows.extend((11, 18, 32))
+    def chunk(kind, data):
+        payload = kind + data
+        return struct.pack(">I", len(data)) + payload + struct.pack(">I", zlib.crc32(payload) & 0xffffffff)
+    png = b"\x89PNG\\r\\n\\x1a\\n"
+    png += chunk(b"IHDR", struct.pack(">2I5B", size, size, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(bytes(rows), 9))
+    png += chunk(b"IEND", b"")
+    return png
+
+@app.get("/app-icon-<int:size>.png")
+def pwa_icon_png(size):
+    if size not in (180, 192, 512):
+        return ("Not found", 404)
+    return Response(_pwa_icon_png(size), mimetype="image/png",
+                    headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 @app.get("/app-icon.svg")
 def pwa_icon():
@@ -2778,7 +2827,8 @@ def service_worker():
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 // Network-only: authenticated trading data is deliberately never cached on a device.
 self.addEventListener('fetch', event => { if (event.request.method !== 'GET') return; });"""
-    return Response(js, mimetype="application/javascript", headers={"Service-Worker-Allowed": "/"})
+    return Response(js, mimetype="application/javascript",
+                    headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"})
 
 @app.get("/health")
 def health():
