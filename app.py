@@ -7,6 +7,7 @@ import requests
 import ai_engine
 import opportunity_engine
 import simulated_order_engine
+import infra_diagnostics
 
 try:
     import websocket
@@ -102,6 +103,7 @@ tr_backfill_attempted = set()
 tr_backfill_lock = threading.RLock()
 
 app = Flask(__name__)
+PROCESS_STARTED_MONOTONIC = time.monotonic()
 app.secret_key = APP_SECRET
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True)
 
@@ -125,7 +127,7 @@ def csrf_protect():
 
 @app.before_request
 def protect_dashboard():
-    if request.path == "/health":
+    if request.path in {"/health", "/health/ready"}:
         return None
     if not DASHBOARD_PASSWORD:
         return ("Dashboard password is not configured. Set DASHBOARD_PASSWORD in server environment.", 503)
@@ -2778,6 +2780,46 @@ self.addEventListener('activate', event => event.waitUntil(self.clients.claim())
 // Network-only: authenticated trading data is deliberately never cached on a device.
 self.addEventListener('fetch', event => { if (event.request.method !== 'GET') return; });"""
     return Response(js, mimetype="application/javascript", headers={"Service-Worker-Allowed": "/"})
+
+@app.get("/health/ready")
+def readiness():
+    """Dependency readiness; deliberately returns no database details."""
+    try:
+        with db() as c:
+            c.execute("SELECT 1").fetchone()
+        return jsonify({"ok": True, "ready": True})
+    except Exception:
+        log.exception("Readiness check failed")
+        return jsonify({"ok": False, "ready": False}), 503
+
+
+@app.get("/api/infra/diagnostics")
+def infrastructure_diagnostics():
+    """Authenticated, read-only storage and process diagnostics."""
+    try:
+        table_counts = {}
+        with db() as c:
+            for table in ("settings", "trades", "equity", "market_candles"):
+                table_counts[table] = c.execute("SELECT COUNT(*) AS n FROM " + table).fetchone()["n"]
+            if DATABASE_URL:
+                meta = c.execute(
+                    "SELECT pg_database_size(current_database()) AS size, "
+                    "current_setting('server_version') AS version"
+                ).fetchone()
+                size_bytes, version, backend = meta["size"], meta["version"], "postgresql"
+            else:
+                page_count = c.execute("PRAGMA page_count").fetchone()[0]
+                page_size = c.execute("PRAGMA page_size").fetchone()[0]
+                size_bytes, version, backend = page_count * page_size, sqlite3.sqlite_version, "sqlite"
+        report = infra_diagnostics.build_storage_report(
+            backend, size_bytes, table_counts,
+            time.monotonic() - PROCESS_STARTED_MONOTONIC, version
+        )
+        return jsonify({"ok": True, "diagnostics": report})
+    except Exception:
+        log.exception("Infrastructure diagnostics query failed")
+        return jsonify({"ok": False, "error": "Infrastructure diagnostics unavailable"}), 503
+
 
 @app.get("/health")
 def health():
