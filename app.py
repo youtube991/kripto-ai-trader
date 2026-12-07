@@ -137,6 +137,11 @@ def protect_dashboard():
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("kripto-ai-trader")
+# Optional outbound alerting is inert unless an operator configures a webhook secret.
+OPS_ALERT_WEBHOOK_URL = os.getenv("OPS_ALERT_WEBHOOK_URL", "").strip()
+if OPS_ALERT_WEBHOOK_URL:
+    from ops_alerts import WebhookAlertHandler
+    logging.getLogger().addHandler(WebhookAlertHandler(OPS_ALERT_WEBHOOK_URL))
 
 state = {"running": False, "mode": "paper", "last_scan": None, "market_status": "Hazır",
          "signals": [], "fast_signals": [], "fast_volume_signals": [], "fast_momentum_signals": [], "fast_early_signals": [], "opportunity_signals": [], "opportunity_ai_status": "Açıklanabilir çok faktörlü skor aktif; eğitilmiş model olasılığı henüz bağlı değil.", "last_fast_scan": None, "fast_scan_error": None, "scan_error": None,
