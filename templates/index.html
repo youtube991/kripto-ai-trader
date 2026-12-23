@@ -71,6 +71,7 @@ form button{flex:0 0 auto}
 <a href="#ai-engine-panel">Yapay zekâ</a>
 <a href="#global-market-panel">Global</a>
 <a href="#tr-market-panel">Binance TR</a>
+<a href="#whale-tracker-panel">Balina takibi</a>
 <a href="#historical-chart-panel">Grafik</a>
 <a href="#positions-panel">Pozisyonlar</a>
 <a href="#trade-history-panel">İşlem geçmişi</a>
@@ -151,6 +152,22 @@ form button{flex:0 0 auto}
 <div class="scroll"><table><thead><tr><th>Coin / Borsa</th><th>Fırsat puanı</th><th>5 bileşen puanı</th><th>Yükseliş başlangıç sinyalleri</th><th>Giriş bölgesi</th><th>Stop / Risk</th><th>Hedef 1</th><th>Hedef 2</th><th>Hedef 3</th><th>Güvenilirlik</th><th>Sahte hareket riski</th></tr></thead><tbody id="opportunity-engine-body"><tr><td colspan="11">Henüz yeterli veri yok.</td></tr></tbody></table></div>
 <p class="muted">Alım baskısı, canlı en iyi alış/satış kademelerindeki görünen miktar dengesinden türetilir; gerçekleşmiş market-alış işlemi veya tüm emir defteri değildir. Hacim oranı, 24 saatlik kayan kotasyon hacminin pozitif farkından yaklaşık hesaplanır. Giriş/stop/hedefler teknik senaryodur, gerçekleşme garantisi değildir.</p>
 <p class="muted">Model durumu: Açıklanabilir çok faktörlü risk skoru aktif. Eğitilmiş LightGBM olasılığı bu canlı veri akışına henüz bağlanmadı; puan, doğrulanmış yükseliş olasılığı değildir.</p></section>
+<section class="card" id="whale-tracker-panel">
+<h3>🐋 Gerçek zamanlı büyük emir / balina hareketleri</h3>
+<p class="muted">Binance Global ve Binance TR herkese açık Spot aggregate-trade akışları izlenir. Büyük tekil taker işlemleri ve son 1 dakikanın net alıcı/satıcı hacmi gösterilir. Bu sistem cüzdan sahibini veya işlemi yapan kurumu teşhis etmez.</p>
+<p id="whale-connection-status" class="muted">Canlı işlem akışı kontrol ediliyor…</p>
+<div class="grid">
+<div><small>Global büyük emir eşiği</small><div class="metric" id="whale-global-threshold">—</div></div>
+<div><small>TR büyük emir eşiği</small><div class="metric" id="whale-tr-threshold">—</div></div>
+<div><small>Yakalanan büyük emir</small><div class="metric" id="whale-event-count">0</div></div>
+<div><small>Son veri</small><div class="metric" id="whale-last-update">—</div></div>
+</div>
+<h4>Son büyük işlemler</h4>
+<div class="scroll"><table><thead><tr><th>Zaman</th><th>Borsa</th><th>Parite</th><th>Yön</th><th>Fiyat</th><th>İşlem büyüklüğü</th><th>1 dk net akış</th></tr></thead><tbody id="whale-events-body"><tr><td colspan="7">Gerçek işlem verisi bekleniyor…</td></tr></tbody></table></div>
+<h4>Parite bazında son 1 dakika net taker akışı</h4>
+<div class="scroll"><table><thead><tr><th>Borsa</th><th>Parite</th><th>Alıcı hacmi</th><th>Satıcı hacmi</th><th>Net akış</th><th>Baskın taraf</th></tr></thead><tbody id="whale-flow-body"><tr><td colspan="6">Veri bekleniyor…</td></tr></tbody></table></div>
+<p class="muted" id="whale-source-note">Veri kaynağı bekleniyor.</p>
+</section>
 <section class="card" id="positions-panel"><h3>Açık pozisyonlar <small id="position-count"></small></h3><p class="muted">Anlık kâr/zarar tahmini; işlem ücretleri dâhil. İz süren stop, +1R seviyesinden sonra devreye girer. <span id="position-feed-status">Fiyat akışı kontrol ediliyor…</span></p><div class="scroll"><table><thead><tr><th>Borsa / Parite</th><th>Giriş</th><th>Anlık</th><th>Miktar</th><th>Açık K/Z</th><th>Koruma stopu</th><th>Hedef</th><th>En yüksek</th><th>Mod</th></tr></thead><tbody id="positions-body">{% for t in positions %}<tr><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.5f'|format(t.amount)}}</td><td>—</td><td>{{'%.6f'|format(t.trailing_stop or t.stop)}}</td><td>{{'%.6f'|format(t.target)}}</td><td>{{'%.6f'|format(t.high_water or t.entry)}}</td><td>{{t.mode}}</td></tr>{% else %}<tr><td colspan="9">Açık pozisyon yok.</td></tr>{% endfor %}</tbody></table></div></section>
 <section class="card" id="trade-history-panel"><h3>İşlem geçmişi</h3><div class="scroll"><table><tr><th>Tarih</th><th>Borsa / Parite</th><th>Coin</th><th>Giriş</th><th>Çıkış</th><th>K/Z</th><th>Durum</th><th>Neden</th></tr>{% for t in trades %}<tr><td>{{t.opened_at[:16]}}</td><td>{{(t.exchange or 'global')|upper}} / {{t.quote_asset or 'USDT'}}</td><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.exit) if t.exit else '-'}}</td><td>{{'%.3f'|format(t.pnl)}}</td><td>{{t.status}}</td><td>{{t.reason or '-'}}</td></tr>{% else %}<tr><td colspan="8">Henüz işlem yok.</td></tr>{% endfor %}</table></div></section>
 <p class="muted">Bilgilendirme: Sinyaller kural tabanlıdır, yatırım tavsiyesi veya kâr garantisi değildir. Canlı emirler bu dağıtımda kapalıdır. Ücretsiz sunucuda yerel SQLite verileri yeniden başlatmalarda kaybolabilir.</p><p><a href="/api/status" style="color:#6ba8ff">API durum verisi</a> · <a href="/api/trades" style="color:#6ba8ff">İşlem verisi</a></p><script>
@@ -694,4 +711,57 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
 }
 </script>
 
+<script>
+(function(){
+ const status=document.getElementById("whale-connection-status");
+ const eventsBody=document.getElementById("whale-events-body");
+ const flowBody=document.getElementById("whale-flow-body");
+ if(!status||!eventsBody||!flowBody)return;
+ const fmt=(v,n=2)=>Number(v||0).toLocaleString("tr-TR",{maximumFractionDigits:n});
+ function cell(row,value,cls){const td=document.createElement("td");td.textContent=value;if(cls)td.className=cls;row.appendChild(td);}
+ function rowFor(body,values){const tr=document.createElement("tr");values.forEach(v=>cell(tr,v[0],v[1]));body.appendChild(tr);}
+ async function refresh(){
+  try{
+   const response=await fetch("/api/whales",{cache:"no-store"});
+   if(!response.ok)throw new Error("Whale API HTTP "+response.status);
+   const d=await response.json();
+   const g=!!d.connections?.global, t=!!d.connections?.tr;
+   status.textContent="Global: "+(g?"● bağlı":"○ bağlantı bekleniyor")+" · Binance TR: "+(t?"● bağlı":"○ bağlantı bekleniyor");
+   status.className=g||t?"good":"muted";
+   document.getElementById("whale-global-threshold").textContent=fmt(d.thresholds?.global_usdt)+" USDT";
+   document.getElementById("whale-tr-threshold").textContent=fmt(d.thresholds?.tr_try)+" TRY";
+   document.getElementById("whale-event-count").textContent=String(d.event_count||0);
+   const feedTimes=Object.values(d.last_message||{}).filter(Boolean).map(v=>new Date(v).getTime()).filter(Number.isFinite);
+   document.getElementById("whale-last-update").textContent=feedTimes.length?new Date(Math.max(...feedTimes)).toLocaleTimeString("tr-TR"):"Veri yok";
+   eventsBody.replaceChildren();
+   if(!(d.events||[]).length)rowFor(eventsBody,[["Henüz eşik üstü işlem yakalanmadı.", "muted"]]);
+   (d.events||[]).slice(0,60).forEach(x=>{
+    const buy=x.side==="BUY";
+    rowFor(eventsBody,[
+     [new Date(x.time).toLocaleTimeString("tr-TR")],
+     [x.venue],
+     [x.symbol],
+     [buy?"AGRESİF ALIŞ":"AGRESİF SATIŞ",buy?"good":"bad"],
+     [fmt(x.price,10)],
+     [fmt(x.notional)+" "+x.quote_asset],
+     [fmt(x.net_taker_flow_1m)+" "+x.quote_asset,x.net_taker_flow_1m>0?"good":x.net_taker_flow_1m<0?"bad":""]
+    ]);
+   });
+   flowBody.replaceChildren();
+   if(!(d.flow_1m||[]).length)rowFor(flowBody,[["Son 1 dakikada henüz akış verisi yok.", "muted"]]);
+   (d.flow_1m||[]).forEach(x=>{
+    const net=Number(x.net_taker_flow_1m||0);
+    rowFor(flowBody,[
+     [x.venue],[x.symbol],[fmt(x.buy_volume_1m)+" "+x.quote_asset],
+     [fmt(x.sell_volume_1m)+" "+x.quote_asset],
+     [fmt(net)+" "+x.quote_asset,net>0?"good":net<0?"bad":""],
+     [x.dominant_side==="BUY"?"ALICI":x.dominant_side==="SELL"?"SATICI":"DENGELİ",x.dominant_side==="BUY"?"good":x.dominant_side==="SELL"?"bad":""]
+    ]);
+   });
+   document.getElementById("whale-source-note").textContent=d.source_note||"Kaynak notu yok.";
+  }catch(e){status.textContent="Balina verisi alınamadı: "+e.message;status.className="bad";}
+ }
+ refresh();setInterval(refresh,5000);
+})();
+</script>
 </body></html>
