@@ -76,6 +76,23 @@ form button{flex:0 0 auto}
 <a href="#positions-panel">Pozisyonlar</a>
 <a href="#trade-history-panel">İşlem geçmişi</a>
 </nav>
+<section class="card" id="whale-tracker-panel">
+<h3>🐋 Gerçek zamanlı büyük emir / balina hareketleri</h3>
+<p class="muted">Binance Global ve Binance TR herkese açık Spot aggregate-trade akışları izlenir. Büyük tekil taker işlemleri ve son 1 dakikanın net alıcı/satıcı hacmi gösterilir. Bu sistem cüzdan sahibini veya işlemi yapan kurumu teşhis etmez.</p>
+<p id="whale-connection-status" class="muted">Canlı işlem akışı kontrol ediliyor…</p>
+<div class="grid">
+<div><small>Global büyük emir eşiği</small><div class="metric" id="whale-global-threshold">—</div></div>
+<div><small>TR büyük emir eşiği</small><div class="metric" id="whale-tr-threshold">—</div></div>
+<div><small>Yakalanan büyük emir</small><div class="metric" id="whale-event-count">0</div></div>
+<div><small>Son veri</small><div class="metric" id="whale-last-update">—</div></div>
+</div>
+<h4>Son büyük işlemler</h4>
+<div class="scroll"><table><thead><tr><th>Zaman</th><th>Borsa</th><th>Parite</th><th>Yön</th><th>Fiyat</th><th>İşlem büyüklüğü</th><th>1 dk net akış</th></tr></thead><tbody id="whale-events-body"><tr><td colspan="7">Gerçek işlem verisi bekleniyor…</td></tr></tbody></table></div>
+<h4>Parite bazında son 1 dakika net taker akışı</h4>
+<div class="scroll"><table><thead><tr><th>Borsa</th><th>Parite</th><th>Alıcı hacmi</th><th>Satıcı hacmi</th><th>Net akış</th><th>Baskın taraf</th></tr></thead><tbody id="whale-flow-body"><tr><td colspan="6">Veri bekleniyor…</td></tr></tbody></table></div>
+<p class="muted" id="whale-source-note">Veri kaynağı bekleniyor.</p>
+</section>
+
 <section class="card" id="ai-engine-panel"><h3>🧠 Hibrit yapay zekâ karar motoru</h3>
 <p class="muted">LightGBM, Global ve TR geçmiş mum verilerinden 1 saatlik yön olasılıklarını öğrenir. Eğitilmiş model hazır olduğunda sanal işlemlerde AI BUY onayı aranır.</p>
 <p>Makine öğrenmesi: <span class="pill">{{'EĞİTİLMİŞ' if ai_status.ready else 'HENÜZ EĞİTİLMEDİ'}}</span> · Llama 3.2: <span class="pill">{{'BAĞLANTI TANIMLI' if ai_status.llama_configured else 'BAĞLANTI BEKLİYOR'}}</span></p>
@@ -152,22 +169,7 @@ form button{flex:0 0 auto}
 <div class="scroll"><table><thead><tr><th>Coin / Borsa</th><th>Fırsat puanı</th><th>5 bileşen puanı</th><th>Yükseliş başlangıç sinyalleri</th><th>Giriş bölgesi</th><th>Stop / Risk</th><th>Hedef 1</th><th>Hedef 2</th><th>Hedef 3</th><th>Güvenilirlik</th><th>Sahte hareket riski</th></tr></thead><tbody id="opportunity-engine-body"><tr><td colspan="11">Henüz yeterli veri yok.</td></tr></tbody></table></div>
 <p class="muted">Alım baskısı, canlı en iyi alış/satış kademelerindeki görünen miktar dengesinden türetilir; gerçekleşmiş market-alış işlemi veya tüm emir defteri değildir. Hacim oranı, 24 saatlik kayan kotasyon hacminin pozitif farkından yaklaşık hesaplanır. Giriş/stop/hedefler teknik senaryodur, gerçekleşme garantisi değildir.</p>
 <p class="muted">Model durumu: Açıklanabilir çok faktörlü risk skoru aktif. Eğitilmiş LightGBM olasılığı bu canlı veri akışına henüz bağlanmadı; puan, doğrulanmış yükseliş olasılığı değildir.</p></section>
-<section class="card" id="whale-tracker-panel">
-<h3>🐋 Gerçek zamanlı büyük emir / balina hareketleri</h3>
-<p class="muted">Binance Global ve Binance TR herkese açık Spot aggregate-trade akışları izlenir. Büyük tekil taker işlemleri ve son 1 dakikanın net alıcı/satıcı hacmi gösterilir. Bu sistem cüzdan sahibini veya işlemi yapan kurumu teşhis etmez.</p>
-<p id="whale-connection-status" class="muted">Canlı işlem akışı kontrol ediliyor…</p>
-<div class="grid">
-<div><small>Global büyük emir eşiği</small><div class="metric" id="whale-global-threshold">—</div></div>
-<div><small>TR büyük emir eşiği</small><div class="metric" id="whale-tr-threshold">—</div></div>
-<div><small>Yakalanan büyük emir</small><div class="metric" id="whale-event-count">0</div></div>
-<div><small>Son veri</small><div class="metric" id="whale-last-update">—</div></div>
-</div>
-<h4>Son büyük işlemler</h4>
-<div class="scroll"><table><thead><tr><th>Zaman</th><th>Borsa</th><th>Parite</th><th>Yön</th><th>Fiyat</th><th>İşlem büyüklüğü</th><th>1 dk net akış</th></tr></thead><tbody id="whale-events-body"><tr><td colspan="7">Gerçek işlem verisi bekleniyor…</td></tr></tbody></table></div>
-<h4>Parite bazında son 1 dakika net taker akışı</h4>
-<div class="scroll"><table><thead><tr><th>Borsa</th><th>Parite</th><th>Alıcı hacmi</th><th>Satıcı hacmi</th><th>Net akış</th><th>Baskın taraf</th></tr></thead><tbody id="whale-flow-body"><tr><td colspan="6">Veri bekleniyor…</td></tr></tbody></table></div>
-<p class="muted" id="whale-source-note">Veri kaynağı bekleniyor.</p>
-</section>
+
 <section class="card" id="positions-panel"><h3>Açık pozisyonlar <small id="position-count"></small></h3><p class="muted">Anlık kâr/zarar tahmini; işlem ücretleri dâhil. İz süren stop, +1R seviyesinden sonra devreye girer. <span id="position-feed-status">Fiyat akışı kontrol ediliyor…</span></p><div class="scroll"><table><thead><tr><th>Borsa / Parite</th><th>Giriş</th><th>Anlık</th><th>Miktar</th><th>Açık K/Z</th><th>Koruma stopu</th><th>Hedef</th><th>En yüksek</th><th>Mod</th></tr></thead><tbody id="positions-body">{% for t in positions %}<tr><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.5f'|format(t.amount)}}</td><td>—</td><td>{{'%.6f'|format(t.trailing_stop or t.stop)}}</td><td>{{'%.6f'|format(t.target)}}</td><td>{{'%.6f'|format(t.high_water or t.entry)}}</td><td>{{t.mode}}</td></tr>{% else %}<tr><td colspan="9">Açık pozisyon yok.</td></tr>{% endfor %}</tbody></table></div></section>
 <section class="card" id="trade-history-panel"><h3>İşlem geçmişi</h3><div class="scroll"><table><tr><th>Tarih</th><th>Borsa / Parite</th><th>Coin</th><th>Giriş</th><th>Çıkış</th><th>K/Z</th><th>Durum</th><th>Neden</th></tr>{% for t in trades %}<tr><td>{{t.opened_at[:16]}}</td><td>{{(t.exchange or 'global')|upper}} / {{t.quote_asset or 'USDT'}}</td><td>{{t.symbol}}</td><td>{{'%.6f'|format(t.entry)}}</td><td>{{'%.6f'|format(t.exit) if t.exit else '-'}}</td><td>{{'%.3f'|format(t.pnl)}}</td><td>{{t.status}}</td><td>{{t.reason or '-'}}</td></tr>{% else %}<tr><td colspan="8">Henüz işlem yok.</td></tr>{% endfor %}</table></div></section>
 <p class="muted">Bilgilendirme: Sinyaller kural tabanlıdır, yatırım tavsiyesi veya kâr garantisi değildir. Canlı emirler bu dağıtımda kapalıdır. Ücretsiz sunucuda yerel SQLite verileri yeniden başlatmalarda kaybolabilir.</p><p><a href="/api/status" style="color:#6ba8ff">API durum verisi</a> · <a href="/api/trades" style="color:#6ba8ff">İşlem verisi</a></p><script>
