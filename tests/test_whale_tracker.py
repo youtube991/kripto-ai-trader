@@ -8,6 +8,7 @@ class WhaleTrackerTests(unittest.TestCase):
         with whale_tracker._lock:
             whale_tracker._events.clear()
             whale_tracker._rollups.clear()
+            whale_tracker._rollup_totals.clear()
 
     def test_large_global_taker_buy_is_reported(self):
         whale_tracker._handle_trade("global", {
