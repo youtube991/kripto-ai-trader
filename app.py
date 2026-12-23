@@ -7,6 +7,7 @@ import requests
 import ai_engine
 import opportunity_engine
 import simulated_order_engine
+import whale_tracker
 
 try:
     import websocket
@@ -2322,6 +2323,7 @@ def ensure_worker():
     start_global_websocket()
     start_tr_websocket()
     start_tr_position_book_websocket()
+    whale_tracker.start()
     threading.Thread(target=worker, daemon=True, name="market-worker").start()
 
 @app.route("/")
@@ -2558,6 +2560,11 @@ def api_status():
                         "global_price_source": global_price_source,
                         "global_price_updated_at": global_price_updated_at,
                         "global_price_age_seconds": round(global_price_age, 1) if global_price_age is not None else None})
+
+@app.get("/api/whales")
+def api_whales():
+    """Return public large-taker-trade events and rolling one-minute flow."""
+    return jsonify(whale_tracker.snapshot())
 
 @app.get("/api/ai/status")
 def api_ai_status():
