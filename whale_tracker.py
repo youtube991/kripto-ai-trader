@@ -30,7 +30,7 @@ GLOBAL_SYMBOLS = [
 ]
 TR_SYMBOLS = [
     x.strip().replace("_", "").upper() for x in os.getenv(
-        "WHALE_TR_SYMBOLS", "BTCTRY,ETHTRY,BNBTRY,XRTRY,SOLTRY"
+        "WHALE_TR_SYMBOLS", "BTCTRY,ETHTRY,BNBTRY,XRPTRY,SOLTRY"
     ).split(",") if x.strip()
 ]
 GLOBAL_MIN_NOTIONAL = max(1000.0, float(os.getenv("WHALE_MIN_NOTIONAL_USDT", "100000")))
