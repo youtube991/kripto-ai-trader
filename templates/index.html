@@ -731,7 +731,8 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
    document.getElementById("whale-global-threshold").textContent=fmt(d.thresholds?.global_usdt)+" USDT";
    document.getElementById("whale-tr-threshold").textContent=fmt(d.thresholds?.tr_try)+" TRY";
    document.getElementById("whale-event-count").textContent=String(d.event_count||0);
-   const feedTimes=Object.values(d.last_message||{}).filter(Boolean).map(v=>new Date(v).getTime()).filter(Number.isFinite);\n   document.getElementById("whale-last-update").textContent=feedTimes.length?new Date(Math.max(...feedTimes)).toLocaleTimeString("tr-TR"):"Veri yok";
+   const feedTimes=Object.values(d.last_message||{}).filter(Boolean).map(v=>new Date(v).getTime()).filter(Number.isFinite);
+   document.getElementById("whale-last-update").textContent=feedTimes.length?new Date(Math.max(...feedTimes)).toLocaleTimeString("tr-TR"):"Veri yok";
    eventsBody.replaceChildren();
    if(!(d.events||[]).length)rowFor(eventsBody,[["Henüz eşik üstü işlem yakalanmadı.", "muted"]]);
    (d.events||[]).slice(0,60).forEach(x=>{
