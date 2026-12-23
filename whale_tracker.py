@@ -38,6 +38,7 @@ TR_MIN_NOTIONAL = max(10000.0, float(os.getenv("WHALE_MIN_NOTIONAL_TRY", "200000
 MAX_EVENTS = 120
 _events = deque(maxlen=MAX_EVENTS)
 _rollups = defaultdict(lambda: deque())
+_rollup_totals = defaultdict(lambda: {"BUY": 0.0, "SELL": 0.0})
 _lock = threading.RLock()
 _started = False
 _connections = {"global": False, "tr": False}
@@ -75,11 +76,14 @@ def _handle_trade(venue, payload):
     with _lock:
         _last_message[venue] = _now()
         bucket = _rollups[key]
+        totals = _rollup_totals[key]
         bucket.append((now_mono, side, notional))
+        totals[side] += notional
         while bucket and now_mono - bucket[0][0] > 60:
-            bucket.popleft()
-        buys = sum(v for _, s, v in bucket if s == "BUY")
-        sells = sum(v for _, s, v in bucket if s == "SELL")
+            _, expired_side, expired_value = bucket.popleft()
+            totals[expired_side] = max(0.0, totals[expired_side] - expired_value)
+        buys = totals["BUY"]
+        sells = totals["SELL"]
         if notional >= threshold:
             event = {
                 "id": venue + ":" + symbol + ":" + trade_id,
@@ -183,10 +187,12 @@ def snapshot():
             recent.append(item)
         flow = []
         for key, bucket in list(_rollups.items()):
+            totals = _rollup_totals[key]
             while bucket and now_mono - bucket[0][0] > 60:
-                bucket.popleft()
-            buys = sum(v for _, side, v in bucket if side == "BUY")
-            sells = sum(v for _, side, v in bucket if side == "SELL")
+                _, expired_side, expired_value = bucket.popleft()
+                totals[expired_side] = max(0.0, totals[expired_side] - expired_value)
+            buys = totals["BUY"]
+            sells = totals["SELL"]
             venue, symbol = key.split(":", 1)
             flow.append({
                 "market": venue, "venue": "Binance Global" if venue == "global" else "Binance TR",
